@@ -126,17 +126,22 @@ const getAmount = (record: Saving | Withdrawal) =>
 
 /* ---------- Data loading ---------- */
 
-const selectCustomer = (body: any): Customer => {
+const selectCustomer = (body: { data: Customer }): Customer => {
 	if (!body?.data) throw new Error("Customer missing from response");
 	return body.data;
 };
 
-const selectSavings = (body: any): Saving[] => {
+const selectSavings = (body: {
+	status?: string;
+	data?: { savings?: Saving[] };
+}): Saving[] => {
 	if (body?.status !== "success") throw new Error("Invalid savings response");
 	return body.data?.savings ?? [];
 };
 
-const selectWithdrawals = (body: any): Withdrawal[] => {
+const selectWithdrawals = (body: {
+	withdrawals?: Withdrawal[];
+}): Withdrawal[] => {
 	if (!Array.isArray(body?.withdrawals)) {
 		throw new Error("Invalid withdrawals response");
 	}
@@ -144,10 +149,10 @@ const selectWithdrawals = (body: any): Withdrawal[] => {
 };
 
 // `select` must be defined outside the component so it stays the same
-function useResource<T>(
+function useResource<T, Body>(
 	url: string | null,
 	token: string | undefined,
-	select: (body: unknown) => T,
+	select: (body: Body) => T,
 ) {
 	const [result, setResult] = useState<{ url: string; data: T } | null>(null);
 	const [error, setError] = useState<{ url: string; status?: number } | null>(
@@ -176,7 +181,7 @@ function useResource<T>(
 				status = response.status;
 				if (!response.ok) throw new Error(`Request failed (${status})`);
 
-				setResult({ url, data: select(await response.json()) });
+				setResult({ url, data: select((await response.json()) as Body) });
 			} catch (err) {
 				if (controller.signal.aborted) return;
 				console.error("Error loading data:", (err as Error).message);
