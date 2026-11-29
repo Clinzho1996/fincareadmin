@@ -372,7 +372,7 @@ export function CustomerDataTable<TData, TValue>({
 
 			{/* Toolbar */}
 			<div className="flex flex-col gap-3 border-b border-slate-200 p-4 lg:flex-row lg:items-center">
-				<div className="flex h-11 w-[400px] items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10 lg:max-w-md">
+				<div className="flex h-11 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10">
 					<IconSearch
 						size={18}
 						aria-hidden="true"
@@ -526,7 +526,7 @@ export function CustomerDataTable<TData, TValue>({
 			</div>
 
 			{/* Footer */}
-			<div className="flex flex-col items-center gap-3 border-t border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 xl:flex-row xl:justify-between">
+			<div className="flex flex-row w-full justify-between items-center gap-3 border-t border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 xl:flex-row xl:justify-between">
 				<div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
 					<p aria-live="polite">
 						{totalRows ? (
