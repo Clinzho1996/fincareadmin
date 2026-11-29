@@ -1,69 +1,153 @@
 "use client";
-import { Select, SelectContent, SelectTrigger } from "@/components/ui/select"; // Make sure to import these
-import { IconBell, IconLogout2, IconUser } from "@tabler/icons-react"; // Import the icons you need
+
+import {
+	IconChevronDown,
+	IconLoader2,
+	IconLogout2,
+	IconUser,
+} from "@tabler/icons-react";
 import { signOut, useSession } from "next-auth/react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
+
+const ACCOUNT_ROUTE = "/system-settings";
+const LOGIN_ROUTE = "/admin/login";
+
+const menuItemClass =
+	"flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#126aa1]";
 
 function HeaderBox({ title }: { title: string }) {
 	const { data: session } = useSession();
+	const router = useRouter();
+	const [isOpen, setIsOpen] = useState(false);
+	const [isSigningOut, setIsSigningOut] = useState(false);
+	const menuRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+
+	// session.user.role comes from your NextAuth callbacks
+	const user = session?.user as
+		| { email?: string | null; role?: string }
+		| undefined;
+	const email = user?.email ?? "";
+	const roleLabel = user?.role === "super_admin" ? "Super admin" : "Admin";
+	const initial = email.charAt(0).toUpperCase() || "A";
+
+	// Close the menu on an outside click or the Escape key
+	useEffect(() => {
+		if (!isOpen) return;
+
+		const handlePointerDown = (event: PointerEvent) => {
+			if (!menuRef.current?.contains(event.target as Node)) setIsOpen(false);
+		};
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setIsOpen(false);
+				triggerRef.current?.focus();
+			}
+		};
+
+		document.addEventListener("pointerdown", handlePointerDown);
+		document.addEventListener("keydown", handleKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", handlePointerDown);
+			document.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [isOpen]);
 
 	const handleLogout = async () => {
+		setIsSigningOut(true);
 		try {
-			// Attempt sign out with redirect set to false
 			await signOut({ redirect: false });
-
-			// Sign-out is successful if no error occurs
-			toast.success("Logout successful!");
+			toast.success("Signed out.");
+			router.replace(LOGIN_ROUTE);
 		} catch (error) {
-			toast.error("Failed to log out. Please try again.");
+			toast.error("Couldn't sign out. Try again.");
 			console.error("Sign-out error:", error);
+			setIsSigningOut(false);
 		}
 	};
 
 	return (
-		<div className="flex flex-row justify-between items-center p-4 border-b-[1px] border-[#E2E4E9] h-[80px]">
-			{session?.user && (
-				<div className="flex flex-col gap-2">
-					<p className="text-[20px] text-dark-1 font-normal font-inter capitalize">
-						{title}
-					</p>
+		<header className="flex h-[76px] items-center justify-between gap-4 border-b border-slate-200 bg-white px-4 font-inter sm:px-6">
+			<h1 className="min-w-0 truncate text-xl font-semibold capitalize tracking-tight text-slate-900">
+				{title}
+			</h1>
+
+			{user && (
+				<div
+					ref={menuRef}
+					className="relative shrink-0"
+					onBlur={(event) => {
+						// Close when keyboard focus leaves the menu
+						const next = event.relatedTarget as Node | null;
+						if (next && !event.currentTarget.contains(next)) setIsOpen(false);
+					}}>
+					<button
+						ref={triggerRef}
+						type="button"
+						onClick={() => setIsOpen((prev) => !prev)}
+						aria-expanded={isOpen}
+						aria-controls="account-menu"
+						aria-label="Account menu"
+						className="flex h-12 items-center gap-2.5 rounded-full border border-slate-200 bg-white p-1.5 transition-colors hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] sm:pr-3">
+						<span
+							aria-hidden="true"
+							className="flex h-9 w-9 items-center justify-center rounded-full bg-primary-1 text-sm font-semibold text-white">
+							{initial}
+						</span>
+						<span className="hidden text-sm font-medium text-slate-800 sm:block">
+							{roleLabel}
+						</span>
+						<IconChevronDown
+							size={16}
+							aria-hidden="true"
+							className={`hidden text-slate-500 transition-transform sm:block ${
+								isOpen ? "rotate-180" : ""
+							}`}
+						/>
+					</button>
+
+					{isOpen && (
+						<div
+							id="account-menu"
+							className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-lg shadow-slate-900/10">
+							<div className="mb-1.5 border-b border-slate-100 px-3 pb-3 pt-2">
+								<p className="text-xs text-slate-500">Signed in as</p>
+								<p
+									title={email}
+									className="mt-0.5 truncate text-sm font-medium text-slate-900">
+									{email}
+								</p>
+							</div>
+							<Link
+								href={ACCOUNT_ROUTE}
+								onClick={() => setIsOpen(false)}
+								className={`${menuItemClass} text-slate-700 hover:bg-slate-100`}>
+								<IconUser size={18} className="text-slate-500" />
+								My account
+							</Link>
+							<button
+								type="button"
+								onClick={handleLogout}
+								disabled={isSigningOut}
+								className={`${menuItemClass} text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60`}>
+								{isSigningOut ? (
+									<IconLoader2
+										size={18}
+										className="animate-spin motion-reduce:animate-none"
+									/>
+								) : (
+									<IconLogout2 size={18} />
+								)}
+								{isSigningOut ? "Signing out..." : "Log out"}
+							</button>
+						</div>
+					)}
 				</div>
 			)}
-			<div className="hidden lg:flex flex-row justify-start gap-1 items-center">
-				<div className="items-center border border-[#E2E4E9] p-2 rounded-lg h-[45px] text-dark-1">
-					<IconBell />
-				</div>
-				{session?.user && (
-					<Select>
-						<SelectTrigger className="border border-[#E2E4E9] rounded-lg bg-white flex flex-row items-center gap-2 p-2 h-[45px] text-dark-1">
-							<div className="flex bg-primary-1 justify-center items-center border-[1px] border-dark-3 rounded-full overflow-hidden w-9 h-9">
-								<p className="text-white text-sm font-semibold ">FA</p>
-							</div>
-							<p className="text-dark-1 text-sm font-medium capitalize">
-								Fincare Admin
-							</p>
-						</SelectTrigger>
-						<SelectContent
-							side="bottom"
-							className="bg-white border border-[#E2E4E9] flex flex-col gap-3">
-							<Link
-								href="/system-settings"
-								className="flex flex-row justify-start items-center gap-2 p-2 hover:bg-gray-50 rounded">
-								<IconUser size={18} color="#696E77" />
-								<p className="text-sm text-dark-1">My Account</p>
-							</Link>
-							<div
-								onClick={handleLogout}
-								className="flex flex-row justify-start items-center gap-2 p-2 hover:bg-gray-50 rounded cursor-pointer">
-								<IconLogout2 size={18} color="#FF0000" />
-								<p className="text-sm text-dark-1">Log out</p>
-							</div>
-						</SelectContent>
-					</Select>
-				)}
-			</div>
-		</div>
+		</header>
 	);
 }
 

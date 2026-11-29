@@ -1,5 +1,4 @@
 "use client";
-import AuthSidebar from "@/components/AuthSidebar";
 import Loader from "@/components/Loader";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
@@ -25,10 +24,6 @@ const AuthLayout = ({ children }: { children: ReactNode }) => {
 				<section className="flex min-h-screen flex-1 flex-col pb-6 bg-primary-1 w-full sm:w-[50%]">
 					<div className="w-full flex flex-col gap-3">{children}</div>
 				</section>
-
-				<div className="hidden lg:flex w-[50%] h-screen">
-					<AuthSidebar />
-				</div>
 			</div>
 		</main>
 	);

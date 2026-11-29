@@ -3,7 +3,6 @@
 import { ColumnDef } from "@tanstack/react-table";
 import { MoreHorizontal } from "lucide-react";
 
-import Loader from "@/components/Loader";
 import Modal from "@/components/Modal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -11,6 +10,7 @@ import {
 	DropdownMenu,
 	DropdownMenuContent,
 	DropdownMenuItem,
+	DropdownMenuSeparator,
 	DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
@@ -22,8 +22,12 @@ import {
 	SelectValue,
 } from "@/components/ui/select";
 import {
+	IconAdjustmentsDollar,
+	IconAlertCircle,
+	IconAlertTriangle,
 	IconEdit,
 	IconEye,
+	IconLoader2,
 	IconRestore,
 	IconTrash,
 	IconUserPause,
@@ -31,7 +35,7 @@ import {
 import axios from "axios";
 import { useSession } from "next-auth/react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { type ComponentProps, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { CustomerDataTable } from "./customer-table";
 
@@ -72,164 +76,192 @@ declare module "next-auth" {
 	}
 }
 
+const currencyFormatter = new Intl.NumberFormat("en-NG", {
+	style: "currency",
+	currency: "NGN",
+});
+const formatCurrency = (amount: number) => currencyFormatter.format(amount);
+
+const getFullName = (c?: Partial<Customer> | null) =>
+	[c?.firstName, c?.lastName, c?.otherName].filter(Boolean).join(" ");
+
+const toEditData = (customer: Customer) => ({
+	id: customer._id,
+	firstName: customer.firstName || "",
+	lastName: customer.lastName || "",
+	email: customer.email || "",
+	phone: customer.phone || "",
+	address: customer.address || "",
+	gender: customer.gender || "",
+	account_number: customer.account_number || "",
+	bank_name: customer.bank_name || "",
+	bvn: customer.bvn || "",
+	profession: customer.profession || "",
+	source_of_income: customer.source_of_income || "",
+	kycCompleted: customer.kycCompleted || false,
+	membershipLevel: customer.membershipLevel || "none",
+	membershipStatus: customer.membershipStatus || "none",
+});
+
+// Kept as text while typing, so clearing a field doesn't silently become 0
+const FINANCIAL_FIELDS = [
+	{ key: "savingsBalance", label: "Savings balance" },
+	{ key: "totalInvestment", label: "Total investments" },
+	{ key: "totalLoans", label: "Total loans" },
+	{ key: "totalAuctions", label: "Total auctions" },
+] as const;
+
+type FinancialKey = (typeof FINANCIAL_FIELDS)[number]["key"];
+type FinancialValues = Record<FinancialKey, string>;
+
+const toFinancialValues = (customer?: Customer): FinancialValues => ({
+	savingsBalance: String(customer?.savingsBalance || 0),
+	totalInvestment: String(customer?.totalInvestment || 0),
+	totalLoans: String(customer?.totalLoans || 0),
+	totalAuctions: String(customer?.totalAuctions || 0),
+});
+
+const isValidAmount = (value: string) =>
+	value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
+
+const STATUS_STYLES: Record<string, string> = {
+	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
+	suspended: "bg-red-50 text-red-700 ring-red-600/20",
+	rejected: "bg-red-50 text-red-700 ring-red-600/20",
+};
+
+type ConfirmType = "suspend" | "reactivate" | "delete";
+
+const inputClass =
+	"mt-1.5 h-11 w-full rounded-lg border-slate-300 text-sm text-slate-900";
+const cancelClass =
+	"h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50";
+const primaryClass =
+	"h-10 rounded-lg bg-primary-1 px-4 text-sm font-semibold text-white hover:bg-primary-1 hover:brightness-110";
+const menuItemClass =
+	"flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-700 focus:bg-slate-100";
+
+function Field({
+	id,
+	label,
+	className = "",
+	...props
+}: { id: string; label: string } & ComponentProps<typeof Input>) {
+	return (
+		<div className={className}>
+			<label htmlFor={id} className="text-sm font-medium text-slate-700">
+				{label}
+			</label>
+			<Input id={id} className={inputClass} {...props} />
+		</div>
+	);
+}
+
+function FormActions({
+	onCancel,
+	isSaving,
+	submitLabel,
+	disabled = false,
+}: {
+	onCancel: () => void;
+	isSaving: boolean;
+	submitLabel: string;
+	disabled?: boolean;
+}) {
+	return (
+		<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+			<Button
+				type="button"
+				className={cancelClass}
+				onClick={onCancel}
+				disabled={isSaving}>
+				Cancel
+			</Button>
+			<Button
+				type="submit"
+				className={primaryClass}
+				disabled={isSaving || disabled}>
+				{isSaving && <IconLoader2 size={16} className="mr-2 animate-spin" />}
+				{isSaving ? "Saving..." : submitLabel}
+			</Button>
+		</div>
+	);
+}
+
 const CustomerTable = () => {
 	const { data: session } = useSession();
 	const accessToken = session?.accessToken;
+	// Hides advanced editing in the UI. Your API must enforce this too.
+	const isSuperAdmin =
+		(session?.user as { role?: string } | undefined)?.role === "super_admin";
 
-	const [isRestoreModalOpen, setRestoreModalOpen] = useState(false);
-	const [isReactivateModalOpen, setReactivateModalOpen] = useState(false);
-	const [isDeleteModalOpen, setDeleteModalOpen] = useState(false);
-	const [selectedRow, setSelectedRow] = useState<any>(null);
-	const [isLoading, setIsLoading] = useState<boolean>(false);
 	const [tableData, setTableData] = useState<Customer[]>([]);
+	// Loading and saving are separate, so saving doesn't unmount the table
+	const [hasLoaded, setHasLoaded] = useState(false);
+	const [loadError, setLoadError] = useState(false);
+	const [isSaving, setIsSaving] = useState(false);
+
+	const [confirmAction, setConfirmAction] = useState<{
+		type: ConfirmType;
+		customer: Customer;
+	} | null>(null);
 	const [isEditModalOpen, setEditModalOpen] = useState(false);
 	const [isAdvancedEditModalOpen, setAdvancedEditModalOpen] = useState(false);
-	const [editData, setEditData] = useState({
-		id: "",
-		firstName: "",
-		lastName: "",
-		email: "",
-		phone: "",
-		address: "",
-		gender: "",
-		account_number: "",
-		bank_name: "",
-		bvn: "",
-		profession: "",
-		source_of_income: "",
-		kycCompleted: false,
-		membershipLevel: "none",
-		membershipStatus: "none",
-	});
+	const [editData, setEditData] = useState(() => toEditData({} as Customer));
 
 	// Advanced edit state (for super admin only)
-	const [advancedEditData, setAdvancedEditData] = useState({
-		savings: [] as any[],
-		loans: [] as any[],
-		investments: [] as any[],
-		auctions: [] as any[],
-		savingsBalance: 0,
-		totalInvestment: 0,
-		totalLoans: 0,
-		totalAuctions: 0,
-		isExistingCustomer: false,
-	});
+	const [originalCustomer, setOriginalCustomer] = useState<Customer>();
+	const [financials, setFinancials] = useState<FinancialValues>(() =>
+		toFinancialValues(),
+	);
+	const [hasReviewed, setHasReviewed] = useState(false);
 
-	const openEditModal = (row: any) => {
-		const customer = row.original;
-		setEditData({
-			id: customer._id,
-			firstName: customer.firstName || "",
-			lastName: customer.lastName || "",
-			email: customer.email || "",
-			phone: customer.phone || "",
-			address: customer.address || "",
-			gender: customer.gender || "",
-			account_number: customer.account_number || "",
-			bank_name: customer.bank_name || "",
-			bvn: customer.bvn || "",
-			profession: customer.profession || "",
-			source_of_income: customer.source_of_income || "",
-			kycCompleted: customer.kycCompleted || false,
-			membershipLevel: customer.membershipLevel || "none",
-			membershipStatus: customer.membershipStatus || "none",
-		});
+	const openEditModal = (customer: Customer) => {
+		setEditData(toEditData(customer));
 		setEditModalOpen(true);
 	};
 
-	const openAdvancedEditModal = async (row: any) => {
-		const customer = row.original;
-
-		// Set basic data
-		setEditData({
-			id: customer._id,
-			firstName: customer.firstName || "",
-			lastName: customer.lastName || "",
-			email: customer.email || "",
-			phone: customer.phone || "",
-			address: customer.address || "",
-			gender: customer.gender || "",
-			account_number: customer.account_number || "",
-			bank_name: customer.bank_name || "",
-			bvn: customer.bvn || "",
-			profession: customer.profession || "",
-			source_of_income: customer.source_of_income || "",
-			kycCompleted: customer.kycCompleted || false,
-			membershipLevel: customer.membershipLevel || "none",
-			membershipStatus: customer.membershipStatus || "none",
-		});
-
-		// Fetch financial data for advanced editing
-		try {
-			setIsLoading(true);
-			// You might want to create an API endpoint to fetch customer financial details
-			// For now, we'll set the summary data
-			setAdvancedEditData({
-				savings: [],
-				loans: [],
-				investments: [],
-				auctions: [],
-				savingsBalance: customer.savingsBalance || 0,
-				totalInvestment: customer.totalInvestment || 0,
-				totalLoans: customer.totalLoans || 0,
-				totalAuctions: customer.totalAuctions || 0,
-				isExistingCustomer: customer.isExistingCustomer || false,
-			});
-
-			setAdvancedEditModalOpen(true);
-		} catch (error) {
-			console.error("Error fetching customer financial data:", error);
-			toast.error("Failed to load customer financial data");
-		} finally {
-			setIsLoading(false);
-		}
+	const openAdvancedEditModal = (customer: Customer) => {
+		setEditData(toEditData(customer));
+		setOriginalCustomer(customer);
+		setFinancials(toFinancialValues(customer));
+		setHasReviewed(false);
+		setAdvancedEditModalOpen(true);
 	};
 
 	const closeEditModal = () => {
-		setEditModalOpen(false);
+		if (!isSaving) setEditModalOpen(false);
 	};
 
 	const closeAdvancedEditModal = () => {
-		setAdvancedEditModalOpen(false);
+		if (!isSaving) setAdvancedEditModalOpen(false);
 	};
 
-	const openRestoreModal = (row: any) => {
-		setSelectedRow(row.original);
-		setRestoreModalOpen(true);
+	const closeConfirmModal = () => {
+		if (!isSaving) setConfirmAction(null);
 	};
 
-	const openReactivateModal = (row: any) => {
-		setSelectedRow(row.original);
-		setReactivateModalOpen(true);
-	};
-
-	const openDeleteModal = (row: any) => {
-		setSelectedRow(row.original);
-		setDeleteModalOpen(true);
-	};
-
-	const closeRestoreModal = () => {
-		setRestoreModalOpen(false);
-	};
-
-	const closeReactivateModal = () => {
-		setReactivateModalOpen(false);
-	};
-
-	const closeDeleteModal = () => {
-		setDeleteModalOpen(false);
-	};
+	const changedFields = originalCustomer
+		? FINANCIAL_FIELDS.filter(
+				({ key }) =>
+					Number(financials[key]) !== Number(originalCustomer[key] || 0),
+			)
+		: [];
+	const hasInvalidAmount = FINANCIAL_FIELDS.some(
+		({ key }) => !isValidAmount(financials[key]),
+	);
 
 	const refreshCustomerData = async () => {
 		await fetchCustomers();
 	};
-	// -------------- Fetch Customers --------------
+
 	// -------------- Fetch Customers --------------
 	const fetchCustomers = async () => {
 		if (!accessToken) return;
 
 		try {
-			setIsLoading(true);
+			setLoadError(false);
 			const response = await fetch("/api/admin/customers", {
 				headers: {
 					Authorization: `Bearer ${accessToken}`,
@@ -239,18 +271,16 @@ const CustomerTable = () => {
 			});
 
 			const result = await response.json();
-			console.log("Fetched customers:", result); // Debug log
 
-			if (result.status === "success") {
-				setTableData(result.customers);
-			} else {
+			if (!response.ok || result.status !== "success") {
 				throw new Error(result.error || "Failed to fetch customers");
 			}
+
+			setTableData(result.customers);
+			setHasLoaded(true);
 		} catch (error) {
 			console.error("Error fetching customers:", error);
-			toast.error("Failed to fetch customers.");
-		} finally {
-			setIsLoading(false);
+			setLoadError(true);
 		}
 	};
 
@@ -258,7 +288,7 @@ const CustomerTable = () => {
 		if (!accessToken) return;
 
 		try {
-			setIsLoading(true);
+			setIsSaving(true);
 			await axios.put(
 				`/api/admin/customers/${editData.id}`,
 				{
@@ -285,23 +315,23 @@ const CustomerTable = () => {
 			fetchCustomers();
 			setEditModalOpen(false);
 		} catch (error: any) {
-			console.error("Error updating customer:", error);
+			console.error("Error updating customer:", error.message);
 			const errorMessage =
 				error.response?.data?.error ||
 				error.response?.data?.message ||
 				"Failed to update customer.";
 			toast.error(errorMessage);
 		} finally {
-			setIsLoading(false);
+			setIsSaving(false);
 		}
 	};
 
 	// -------------- Edit Customer (Advanced - Super Admin Only) --------------
 	const handleAdvancedEditCustomer = async () => {
-		if (!accessToken) return;
+		if (!accessToken || !isSuperAdmin || hasInvalidAmount) return;
 
 		try {
-			setIsLoading(true);
+			setIsSaving(true);
 
 			// Prepare payload with all financial fields
 			const payload = {
@@ -321,15 +351,13 @@ const CustomerTable = () => {
 				membershipLevel: editData.membershipLevel,
 				membershipStatus: editData.membershipStatus,
 
-				// Financial data - ensure all are included as numbers
-				savingsBalance: Number(advancedEditData.savingsBalance) || 0,
-				totalInvestment: Number(advancedEditData.totalInvestment) || 0,
-				totalLoans: Number(advancedEditData.totalLoans) || 0, // Make sure this is included
-				totalAuctions: Number(advancedEditData.totalAuctions) || 0, // Make sure this is included
-				isExistingCustomer: advancedEditData.isExistingCustomer,
+				// Financial data, validated above
+				savingsBalance: Number(financials.savingsBalance),
+				totalInvestment: Number(financials.totalInvestment),
+				totalLoans: Number(financials.totalLoans),
+				totalAuctions: Number(financials.totalAuctions),
+				isExistingCustomer: originalCustomer?.isExistingCustomer || false,
 			};
-
-			console.log("🔄 Sending advanced update payload:", payload);
 
 			const response = await axios.put(
 				`/api/admin/customers/${editData.id}`,
@@ -338,8 +366,6 @@ const CustomerTable = () => {
 					headers: { Authorization: `Bearer ${accessToken}` },
 				},
 			);
-
-			console.log("✅ API Response:", response.data);
 
 			if (response.data.status === "success") {
 				toast.success("Customer and financial data updated successfully.");
@@ -352,8 +378,8 @@ const CustomerTable = () => {
 				throw new Error(response.data.error || "Update failed");
 			}
 		} catch (error: any) {
-			console.error("❌ Error updating customer:", error);
-			console.error("Full error details:", error.response?.data);
+			// Don't log the response body: it can contain customer data
+			console.error("Error updating customer:", error.message);
 			const errorMessage =
 				error.response?.data?.error ||
 				error.response?.data?.message ||
@@ -361,9 +387,10 @@ const CustomerTable = () => {
 				"Failed to update customer.";
 			toast.error(errorMessage);
 		} finally {
-			setIsLoading(false);
+			setIsSaving(false);
 		}
 	};
+
 	// -------------- Delete Customer --------------
 	const deleteCustomer = async (id: string) => {
 		if (!accessToken) return;
@@ -374,9 +401,11 @@ const CustomerTable = () => {
 			});
 			setTableData((prev) => prev.filter((customer) => customer._id !== id));
 			toast.success("Customer deleted successfully.");
+			return true;
 		} catch (error) {
-			console.error("Error deleting customer:", error);
+			console.error("Error deleting customer:", (error as Error).message);
 			toast.error("Failed to delete customer.");
+			return false;
 		}
 	};
 
@@ -400,9 +429,11 @@ const CustomerTable = () => {
 				),
 			);
 			toast.success("Customer suspended successfully.");
+			return true;
 		} catch (error) {
-			console.error("Error suspending customer:", error);
+			console.error("Error suspending customer:", (error as Error).message);
 			toast.error("Failed to suspend customer.");
+			return false;
 		}
 	};
 
@@ -426,9 +457,11 @@ const CustomerTable = () => {
 				),
 			);
 			toast.success("Customer reactivated successfully.");
+			return true;
 		} catch (error) {
-			console.error("Error reactivating customer:", error);
+			console.error("Error reactivating customer:", (error as Error).message);
 			toast.error("Failed to reactivate customer.");
+			return false;
 		}
 	};
 
@@ -438,11 +471,46 @@ const CustomerTable = () => {
 		}
 	}, [accessToken]);
 
-	const formatCurrency = (amount: number) => {
-		return new Intl.NumberFormat("en-NG", {
-			style: "currency",
-			currency: "NGN",
-		}).format(amount);
+	// Wording and handler for each confirmation
+	const confirmCopy = (() => {
+		if (!confirmAction) return null;
+		const { type, customer } = confirmAction;
+		const name = getFullName(customer) || "this customer";
+
+		if (type === "delete") {
+			return {
+				title: "Delete customer",
+				message: `Delete ${name}'s account? This can't be undone.`,
+				button: "Delete customer",
+				run: deleteCustomer,
+			};
+		}
+		if (type === "suspend") {
+			return {
+				title: "Suspend customer",
+				message: `Suspend ${name}'s account? You can reactivate it later.`,
+				button: "Suspend customer",
+				run: suspendCustomer,
+			};
+		}
+		const verb =
+			customer.membershipStatus === "suspended" ? "Reactivate" : "Approve";
+		return {
+			title: `${verb} customer`,
+			message: `${verb} ${name}'s account?`,
+			button: `${verb} customer`,
+			run: reactivateCustomer,
+		};
+	})();
+
+	const handleConfirm = async () => {
+		if (!confirmAction || !confirmCopy || isSaving) return;
+
+		setIsSaving(true);
+		const succeeded = await confirmCopy.run(confirmAction.customer._id);
+		setIsSaving(false);
+		// Stay open after a failure so the admin can retry or cancel
+		if (succeeded) setConfirmAction(null);
 	};
 
 	const columns: ColumnDef<Customer>[] = [
@@ -469,35 +537,49 @@ const CustomerTable = () => {
 			),
 		},
 		{
-			accessorKey: "name",
-			header: "Customer Name",
+			id: "name",
+			accessorFn: (customer) => getFullName(customer),
+			header: "Customer",
 			cell: ({ row }) => {
 				const customer = row.original;
-				const name = `${customer.firstName} ${customer.lastName}${
-					customer.otherName ? ` ${customer.otherName}` : ""
-				}`;
+				const initials = `${customer.firstName?.[0] ?? ""}${
+					customer.lastName?.[0] ?? ""
+				}`.toUpperCase();
+
 				return (
-					<span className="text-xs text-black capitalize t-data">{name}</span>
+					<div className="flex items-center gap-3">
+						<span
+							aria-hidden="true"
+							className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700">
+							{initials || "?"}
+						</span>
+						<div className="min-w-0">
+							<Link
+								href={`/customers/${customer._id}`}
+								className="block truncate text-sm font-medium capitalize text-slate-900 hover:underline">
+								{getFullName(customer) || "Unnamed customer"}
+							</Link>
+							<span className="block truncate text-xs text-slate-500">
+								{customer.email}
+							</span>
+						</div>
+					</div>
 				);
 			},
 		},
-		// In your CustomerTable component, update the columns definition
 		{
 			accessorKey: "totalLoans",
-			header: "Total Loans",
+			header: "Total loans",
 			cell: ({ row }) => {
-				const customer = row.original;
-				// Check both possible locations for loan data
-				const loans = customer.totalLoans || 0;
-				const activeLoans = customer.activeLoans ?? 0;
+				const activeLoans = row.original.activeLoans ?? 0;
 
 				return (
-					<div className="flex flex-col">
-						<span className="text-xs text-primary-6 font-semibold">
-							{formatCurrency(loans)}
+					<div className="flex flex-col tabular-nums">
+						<span className="text-sm font-medium text-slate-900">
+							{formatCurrency(row.original.totalLoans || 0)}
 						</span>
 						{activeLoans > 0 && (
-							<span className="text-xs text-green-600">
+							<span className="text-xs text-emerald-700">
 								Active: {formatCurrency(activeLoans)}
 							</span>
 						)}
@@ -507,122 +589,119 @@ const CustomerTable = () => {
 		},
 		{
 			accessorKey: "savingsBalance",
-			header: " Savings Balance",
-			cell: ({ row }) => {
-				const savings = row.original.savingsBalance || 0;
-				return (
-					<span className="text-xs text-primary-6">
-						{formatCurrency(savings)}
-					</span>
-				);
-			},
+			header: "Savings balance",
+			cell: ({ row }) => (
+				<span className="text-sm tabular-nums text-slate-700">
+					{formatCurrency(row.original.savingsBalance || 0)}
+				</span>
+			),
 		},
 		{
 			accessorKey: "totalInvestment",
-			header: "Total Investments",
-			cell: ({ row }) => {
-				const investment = row.original.totalInvestment || 0;
-				return (
-					<span className="text-xs text-primary-6">
-						{formatCurrency(investment)}
-					</span>
-				);
-			},
+			header: "Total investments",
+			cell: ({ row }) => (
+				<span className="text-sm tabular-nums text-slate-700">
+					{formatCurrency(row.original.totalInvestment || 0)}
+				</span>
+			),
 		},
 		{
 			accessorKey: "phone",
-			header: "Phone No.",
-			cell: ({ row }) => {
-				const phone = row.original.phone || "Not provided";
-				return <span className="text-xs text-primary-6">{phone}</span>;
-			},
+			header: "Phone number",
+			cell: ({ row }) => (
+				<span className="whitespace-nowrap text-sm text-slate-700">
+					{row.original.phone || "Not provided"}
+				</span>
+			),
 		},
 		{
 			accessorKey: "membershipStatus",
-			header: "Membership Status",
+			header: "Membership",
 			cell: ({ row }) => {
-				const status = row.getValue<string>("membershipStatus");
-
-				const statusColors: Record<string, string> = {
-					approved: "status green",
-					pending: "status yellow",
-					suspended: "status red",
-					rejected: "status red",
-				};
+				const status = row.original.membershipStatus || "none";
 
 				return (
 					<span
-						className={`px-2 py-1 rounded-full text-xs font-medium ${
-							statusColors[status] || "bg-gray-100 text-gray-600"
+						className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ring-inset ${
+							STATUS_STYLES[status] ||
+							"bg-slate-100 text-slate-600 ring-slate-500/20"
 						}`}>
+						<span
+							aria-hidden="true"
+							className="h-1.5 w-1.5 rounded-full bg-current"
+						/>
 						{status}
 					</span>
 				);
 			},
 		},
-
 		{
 			id: "actions",
-			header: "Action",
+			header: () => <span className="sr-only">Actions</span>,
 			cell: ({ row }) => {
 				const customer = row.original;
+				const isApproved = customer.membershipStatus === "approved";
 
 				return (
 					<DropdownMenu>
 						<DropdownMenuTrigger asChild>
 							<Button
 								variant="ghost"
-								className="h-8 w-8 p-2 bg-white border-[1px] bborder-[#E8E8E8]">
-								<span className="sr-only">Open menu</span>
+								className="h-9 w-9 rounded-lg p-0 text-slate-500 hover:bg-slate-100">
+								<span className="sr-only">
+									Actions for {getFullName(customer)}
+								</span>
 								<MoreHorizontal className="h-4 w-4" />
 							</Button>
 						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="bg-white">
-							<Link href={`/customers/${customer._id}`}>
-								<DropdownMenuItem className="action cursor-pointer hover:bg-secondary-3">
-									<IconEye />
-									<p className="text-xs font-inter">View Customer</p>
-								</DropdownMenuItem>
-							</Link>
-							<DropdownMenuItem
-								className="action cursor-pointer hover:bg-blue-100"
-								onClick={() => openEditModal(row)}>
-								<IconEdit />
-								<p className="text-xs font-inter">Edit Customer</p>
+						<DropdownMenuContent
+							align="end"
+							className="w-52 rounded-xl border-slate-200 bg-white p-1.5 shadow-lg">
+							<DropdownMenuItem asChild className={menuItemClass}>
+								<Link href={`/customers/${customer._id}`}>
+									<IconEye size={17} />
+									View customer
+								</Link>
 							</DropdownMenuItem>
-
 							<DropdownMenuItem
-								className="action cursor-pointer hover:bg-green-100"
-								onClick={() => openAdvancedEditModal(row)}>
-								<IconEdit />
-								<p className="text-xs font-inter text-green-600">
-									Advanced Edit (Financial Data)
-								</p>
+								className={menuItemClass}
+								onClick={() => openEditModal(customer)}>
+								<IconEdit size={17} />
+								Edit details
 							</DropdownMenuItem>
-
-							{customer.membershipStatus === "approved" ? (
+							{isSuperAdmin && (
 								<DropdownMenuItem
-									className="action cursor-pointer hover:bg-yellow-300"
-									onClick={() => openRestoreModal(row)}>
-									<IconUserPause />
-									<p className="text-xs font-inter">Suspend</p>
-								</DropdownMenuItem>
-							) : (
-								<DropdownMenuItem
-									className="action cursor-pointer hover:bg-yellow-300"
-									onClick={() => openReactivateModal(row)}>
-									<IconRestore />
-									<p className="text-xs font-inter">Approve</p>
+									className={menuItemClass}
+									onClick={() => openAdvancedEditModal(customer)}>
+									<IconAdjustmentsDollar size={17} />
+									Edit financial data
 								</DropdownMenuItem>
 							)}
-
+							<DropdownMenuSeparator className="bg-slate-100" />
 							<DropdownMenuItem
-								className="action cursor-pointer hover:bg-red-500"
-								onClick={() => openDeleteModal(row)}>
-								<IconTrash color="#F43F5E" />
-								<p className="text-[#F43F5E] delete text-xs font-inter">
-									Delete Customer
-								</p>
+								className={menuItemClass}
+								onClick={() =>
+									setConfirmAction({
+										type: isApproved ? "suspend" : "reactivate",
+										customer,
+									})
+								}>
+								{isApproved ? (
+									<IconUserPause size={17} />
+								) : (
+									<IconRestore size={17} />
+								)}
+								{isApproved
+									? "Suspend"
+									: customer.membershipStatus === "suspended"
+										? "Reactivate"
+										: "Approve"}
+							</DropdownMenuItem>
+							<DropdownMenuItem
+								className={`${menuItemClass} text-red-600 focus:bg-red-50 focus:text-red-700`}
+								onClick={() => setConfirmAction({ type: "delete", customer })}>
+								<IconTrash size={17} />
+								Delete customer
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
@@ -631,319 +710,273 @@ const CustomerTable = () => {
 		},
 	];
 
+	const errorBanner = loadError && (
+		<div
+			role="alert"
+			className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			<IconAlertCircle size={18} aria-hidden="true" />
+			<p className="flex-1">
+				{hasLoaded
+					? "Couldn't refresh customers. This list may be out of date."
+					: "Couldn't load customers."}
+			</p>
+			<button
+				type="button"
+				onClick={fetchCustomers}
+				className="rounded-lg border border-red-300 bg-white px-3 py-1.5 font-medium hover:bg-red-100">
+				Try again
+			</button>
+		</div>
+	);
+
 	return (
 		<>
-			{isLoading ? (
-				<Loader />
-			) : (
+			{errorBanner}
+
+			{hasLoaded ? (
 				<CustomerDataTable
 					columns={columns}
 					data={tableData}
 					onStaffAdded={refreshCustomerData}
 				/>
+			) : (
+				!loadError && (
+					<div
+						role="status"
+						className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+						<span className="sr-only">Loading customers</span>
+						{Array.from({ length: 6 }, (_, i) => (
+							<div
+								key={i}
+								className="h-12 animate-pulse rounded-lg bg-slate-100 motion-reduce:animate-none"
+							/>
+						))}
+					</div>
+				)
 			)}
+
 			{isEditModalOpen && (
 				<Modal
 					isOpen={isEditModalOpen}
 					onClose={closeEditModal}
-					title="Edit Customer">
-					<div className="bg-white p-0 rounded-lg  transition-transform ease-in-out overflow-y-auto w-full md:w-[500px] form">
-						<div className="mt-3 border-t-[1px] border-[#E2E4E9] pt-2">
-							<div className="flex flex-col gap-2">
-								<p className="text-xs text-primary-6">First Name</p>
-								<Input
-									type="text"
-									className="focus:border-none mt-2"
-									value={editData.firstName}
+					title="Edit customer">
+					<form
+						className="max-h-[75vh] w-full overflow-y-auto px-1 pt-3 font-inter md:w-[520px]"
+						onSubmit={(event) => {
+							event.preventDefault();
+							handleEditCustomer();
+						}}>
+						<div className="grid gap-4 sm:grid-cols-2">
+							{(
+								[
+									{ key: "firstName", label: "First name", type: "text" },
+									{ key: "lastName", label: "Last name", type: "text" },
+									{ key: "email", label: "Email address", type: "email" },
+									{ key: "phone", label: "Phone number", type: "tel" },
+									{
+										key: "address",
+										label: "Home address",
+										type: "text",
+										wide: true,
+									},
+								] as const
+							).map((field) => (
+								<Field
+									key={field.key}
+									id={`edit-${field.key}`}
+									label={field.label}
+									type={field.type}
+									className={"wide" in field ? "sm:col-span-2" : ""}
+									value={editData[field.key]}
 									onChange={(e) =>
-										setEditData({ ...editData, firstName: e.target.value })
+										setEditData({ ...editData, [field.key]: e.target.value })
 									}
 								/>
-								<p className="text-xs text-primary-6 mt-2">Last Name</p>
-								<Input
-									type="text"
-									className="focus:border-none mt-2"
-									value={editData.lastName}
-									onChange={(e) =>
-										setEditData({ ...editData, lastName: e.target.value })
-									}
-								/>
-								<p className="text-xs text-primary-6 mt-2">Email Address</p>
-								<Input
-									type="email"
-									className="focus:border-none mt-2"
-									value={editData.email}
-									onChange={(e) =>
-										setEditData({ ...editData, email: e.target.value })
-									}
-								/>
-								<p className="text-xs text-primary-6 mt-2">Phone Number</p>
-								<Input
-									type="text"
-									className="focus:border-none mt-2"
-									value={editData.phone}
-									onChange={(e) =>
-										setEditData({ ...editData, phone: e.target.value })
-									}
-								/>
+							))}
 
-								<p className="text-xs text-primary-6 mt-2">Home Address</p>
-								<Input
-									type="text"
-									className="focus:border-none mt-2"
-									value={editData.address}
-									onChange={(e) =>
-										setEditData({ ...editData, address: e.target.value })
-									}
-								/>
-								<p className="text-xs text-primary-6 mt-2">Gender</p>
+							<div className="sm:col-span-2">
+								<p
+									id="gender-label"
+									className="text-sm font-medium text-slate-700">
+									Gender
+								</p>
 								<Select
 									value={editData.gender}
 									onValueChange={(value) =>
 										setEditData({ ...editData, gender: value })
 									}>
-									<SelectTrigger className="w-full">
-										<SelectValue placeholder="Select Gender" />
+									<SelectTrigger
+										aria-labelledby="gender-label"
+										className={inputClass}>
+										<SelectValue placeholder="Select gender" />
 									</SelectTrigger>
-									<SelectContent className="bg-white option">
+									<SelectContent className="bg-white">
 										<SelectItem value="male">Male</SelectItem>
 										<SelectItem value="female">Female</SelectItem>
 									</SelectContent>
 								</Select>
-								<p className="text-xs text-primary-6 mt-2">Account Number</p>
-								<Input
-									type="text"
-									placeholder="Enter Account Number"
-									className="focus:border-none mt-2"
-									value={editData.account_number}
-									onChange={(e) =>
-										setEditData({ ...editData, account_number: e.target.value })
-									}
-								/>
+							</div>
 
-								<p className="text-xs text-primary-6 mt-2">Bank</p>
-								<Input
-									type="text"
-									placeholder="Enter Bank Name"
-									className="focus:border-none mt-2"
-									value={editData.bank_name}
-									onChange={(e) =>
-										setEditData({ ...editData, bank_name: e.target.value })
-									}
-								/>
-							</div>
-							<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
-							<div className="flex flex-row justify-end items-center gap-3 font-inter">
-								<Button
-									className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-									onClick={closeEditModal}>
-									Cancel
-								</Button>
-								<Button
-									className="bg-primary-1 text-white font-inter text-xs"
-									onClick={handleEditCustomer}
-									disabled={isLoading}>
-									{isLoading ? "Updating..." : "Update Customer"}
-								</Button>
-							</div>
+							<Field
+								id="edit-account"
+								label="Account number"
+								inputMode="numeric"
+								value={editData.account_number}
+								onChange={(e) =>
+									setEditData({ ...editData, account_number: e.target.value })
+								}
+							/>
+							<Field
+								id="edit-bank"
+								label="Bank name"
+								value={editData.bank_name}
+								onChange={(e) =>
+									setEditData({ ...editData, bank_name: e.target.value })
+								}
+							/>
 						</div>
-					</div>
+
+						<FormActions
+							onCancel={closeEditModal}
+							isSaving={isSaving}
+							submitLabel="Save changes"
+						/>
+					</form>
 				</Modal>
 			)}
 
-			{isAdvancedEditModalOpen && (
+			{isAdvancedEditModalOpen && isSuperAdmin && originalCustomer && (
 				<Modal
 					isOpen={isAdvancedEditModalOpen}
 					onClose={closeAdvancedEditModal}
-					title="Advanced Customer Edit">
-					<div className="bg-white p-0 rounded-lg transition-transform ease-in-out overflow-y-auto max-h-[80vh] form">
-						<div className="mt-3 border-t-[1px] border-[#E2E4E9] pt-2">
-							<div className="flex flex-col gap-4">
-								{/* Basic Information Section */}
-								<div className="grid grid-cols-2 gap-4">
-									<div>
-										<p className="text-xs text-primary-6">First Name</p>
-										<Input
-											type="text"
-											className="focus:border-none mt-1"
-											value={editData.firstName}
-											onChange={(e) =>
-												setEditData({ ...editData, firstName: e.target.value })
-											}
-										/>
-									</div>
-									<div>
-										<p className="text-xs text-primary-6">Last Name</p>
-										<Input
-											type="text"
-											className="focus:border-none mt-1"
-											value={editData.lastName}
-											onChange={(e) =>
-												setEditData({ ...editData, lastName: e.target.value })
-											}
-										/>
-									</div>
-								</div>
-
-								{/* Financial Summary Section */}
-								<div className="border rounded-lg p-4">
-									<h3 className="text-sm font-semibold mb-3">
-										Financial Summary
-									</h3>
-									<div className="grid grid-cols-2 gap-4">
-										<div>
-											<p className="text-xs text-primary-6">Savings Balance</p>
-											<Input
-												type="number"
-												className="focus:border-none mt-1"
-												value={advancedEditData.savingsBalance}
-												onChange={(e) =>
-													setAdvancedEditData({
-														...advancedEditData,
-														savingsBalance: parseFloat(e.target.value) || 0,
-													})
-												}
-											/>
-										</div>
-										<div>
-											<p className="text-xs text-primary-6">
-												Total Investments
-											</p>
-											<Input
-												type="number"
-												className="focus:border-none mt-1"
-												value={advancedEditData.totalInvestment}
-												onChange={(e) =>
-													setAdvancedEditData({
-														...advancedEditData,
-														totalInvestment: parseFloat(e.target.value) || 0,
-													})
-												}
-											/>
-										</div>
-										<div>
-											<p className="text-xs text-primary-6">Total Loans</p>
-											<Input
-												type="number"
-												className="focus:border-none mt-1"
-												value={advancedEditData.totalLoans}
-												onChange={(e) =>
-													setAdvancedEditData({
-														...advancedEditData,
-														totalLoans: parseFloat(e.target.value) || 0,
-													})
-												}
-											/>
-										</div>
-										<div>
-											<p className="text-xs text-primary-6">Total Auctions</p>
-											<Input
-												type="number"
-												className="focus:border-none mt-1"
-												value={advancedEditData.totalAuctions}
-												onChange={(e) =>
-													setAdvancedEditData({
-														...advancedEditData,
-														totalAuctions: parseFloat(e.target.value) || 0,
-													})
-												}
-											/>
-										</div>
-									</div>
-								</div>
-							</div>
-
-							<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
-							<div className="flex flex-row justify-end items-center gap-3 font-inter">
-								<Button
-									className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-									onClick={closeAdvancedEditModal}>
-									Cancel
-								</Button>
-								<Button
-									className="bg-primary-1 text-white font-inter text-xs"
-									onClick={handleAdvancedEditCustomer}
-									disabled={isLoading}>
-									{isLoading ? "Updating..." : "Update Financial Data"}
-								</Button>
-							</div>
+					title="Edit financial data">
+					<form
+						className="max-h-[75vh] w-full overflow-y-auto px-1 pt-3 font-inter md:w-[520px]"
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (changedFields.length === 0 || hasReviewed)
+								handleAdvancedEditCustomer();
+						}}>
+						<div className="flex gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+							<IconAlertTriangle size={18} className="mt-0.5 shrink-0" />
+							<p>
+								You're changing financial records for{" "}
+								<strong>{getFullName(originalCustomer)}</strong> (
+								{originalCustomer.email}).
+							</p>
 						</div>
-					</div>
+
+						<div className="mt-4 grid gap-4 sm:grid-cols-2">
+							<Field
+								id="adv-firstName"
+								label="First name"
+								value={editData.firstName}
+								onChange={(e) =>
+									setEditData({ ...editData, firstName: e.target.value })
+								}
+							/>
+							<Field
+								id="adv-lastName"
+								label="Last name"
+								value={editData.lastName}
+								onChange={(e) =>
+									setEditData({ ...editData, lastName: e.target.value })
+								}
+							/>
+							{FINANCIAL_FIELDS.map(({ key, label }) => (
+								<Field
+									key={key}
+									id={`adv-${key}`}
+									label={label}
+									type="number"
+									min="0"
+									step="any"
+									inputMode="decimal"
+									required
+									// Stops the mouse wheel from changing an amount
+									onWheel={(e) => e.currentTarget.blur()}
+									value={financials[key]}
+									onChange={(e) => {
+										setFinancials({ ...financials, [key]: e.target.value });
+										setHasReviewed(false);
+									}}
+								/>
+							))}
+						</div>
+
+						{changedFields.length > 0 && !hasInvalidAmount && (
+							<div className="mt-4 rounded-xl border border-slate-200 p-3">
+								<h3 className="text-sm font-semibold text-slate-900">
+									Financial changes
+								</h3>
+								<dl className="mt-2 space-y-2 text-sm">
+									{changedFields.map(({ key, label }) => (
+										<div
+											key={key}
+											className="flex flex-wrap justify-between gap-2">
+											<dt className="text-slate-600">{label}</dt>
+											<dd className="tabular-nums text-slate-900">
+												{(originalCustomer[key] || 0).toLocaleString("en-NG")}{" "}
+												to{" "}
+												<strong>
+													{Number(financials[key]).toLocaleString("en-NG")}
+												</strong>
+											</dd>
+										</div>
+									))}
+								</dl>
+								<label className="mt-3 flex items-start gap-2 border-t border-slate-100 pt-3 text-sm text-slate-700">
+									<input
+										type="checkbox"
+										className="mt-1"
+										checked={hasReviewed}
+										onChange={(e) => setHasReviewed(e.target.checked)}
+									/>
+									I've checked these changes.
+								</label>
+							</div>
+						)}
+
+						<FormActions
+							onCancel={closeAdvancedEditModal}
+							isSaving={isSaving}
+							submitLabel="Save financial data"
+							// Name-only changes don't need the financial review
+							disabled={
+								hasInvalidAmount || (changedFields.length > 0 && !hasReviewed)
+							}
+						/>
+					</form>
 				</Modal>
 			)}
 
-			{isRestoreModalOpen && (
-				<Modal onClose={closeRestoreModal} isOpen={isRestoreModalOpen}>
-					<p className="mt-4">
-						Are you sure you want to suspend {selectedRow?.firstName}{" "}
-						{selectedRow?.lastName}'s account?
-					</p>
-					<p className="text-sm text-primary-6">This can't be undone</p>
-					<div className="flex flex-row justify-end items-center gap-3 font-inter mt-4">
-						<Button
-							className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-							onClick={closeRestoreModal}>
-							Cancel
-						</Button>
-						<Button
-							className="bg-[#F04F4A] text-white font-inter text-xs modal-delete"
-							onClick={async () => {
-								await suspendCustomer(selectedRow._id);
-								closeRestoreModal();
-							}}>
-							Yes, Confirm
-						</Button>
-					</div>
-				</Modal>
-			)}
-
-			{isReactivateModalOpen && (
-				<Modal onClose={closeReactivateModal} isOpen={isReactivateModalOpen}>
-					<p className="mt-4">
-						Are you sure you want to reactivate {selectedRow?.firstName}{" "}
-						{selectedRow?.lastName}'s account?
-					</p>
-					<p className="text-sm text-primary-6">This can't be undone</p>
-					<div className="flex flex-row justify-end items-center gap-3 font-inter mt-4">
-						<Button
-							className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-							onClick={closeReactivateModal}>
-							Cancel
-						</Button>
-						<Button
-							className="bg-[#F04F4A] text-white font-inter text-xs modal-delete"
-							onClick={async () => {
-								await reactivateCustomer(selectedRow._id);
-								closeReactivateModal();
-							}}>
-							Yes, Confirm
-						</Button>
-					</div>
-				</Modal>
-			)}
-
-			{isDeleteModalOpen && (
-				<Modal onClose={closeDeleteModal} isOpen={isDeleteModalOpen}>
-					<p>
-						Are you sure you want to delete {selectedRow?.firstName}{" "}
-						{selectedRow?.lastName}'s account?
-					</p>
-
-					<p className="text-sm text-primary-6">This can't be undone</p>
-					<div className="flex flex-row justify-end items-center gap-3 font-inter mt-4">
-						<Button
-							className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-							onClick={closeDeleteModal}>
-							Cancel
-						</Button>
-						<Button
-							className="bg-[#F04F4A] text-white font-inter text-xs modal-delete"
-							onClick={async () => {
-								await deleteCustomer(selectedRow._id);
-								closeDeleteModal();
-							}}>
-							Yes, Confirm
-						</Button>
+			{confirmAction && confirmCopy && (
+				<Modal isOpen onClose={closeConfirmModal} title={confirmCopy.title}>
+					<div className="w-full pt-3 font-inter md:w-[420px]">
+						<p className="text-sm text-slate-700">{confirmCopy.message}</p>
+						<div className="mt-5 flex justify-end gap-3">
+							<Button
+								type="button"
+								className={cancelClass}
+								onClick={closeConfirmModal}
+								disabled={isSaving}>
+								Cancel
+							</Button>
+							<Button
+								type="button"
+								className={
+									confirmAction.type === "delete"
+										? "h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
+										: primaryClass
+								}
+								onClick={handleConfirm}
+								disabled={isSaving}>
+								{isSaving && (
+									<IconLoader2 size={16} className="mr-2 animate-spin" />
+								)}
+								{isSaving ? "Please wait..." : confirmCopy.button}
+							</Button>
+						</div>
 					</div>
 				</Modal>
 			)}

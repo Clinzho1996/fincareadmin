@@ -2,21 +2,20 @@
 
 import {
 	ColumnDef,
-	ColumnFiltersState,
+	FilterFn,
 	flexRender,
 	getCoreRowModel,
 	getFilteredRowModel,
 	getPaginationRowModel,
 	getSortedRowModel,
+	PaginationState,
 	RowSelectionState,
 	SortingState,
 	useReactTable,
-	VisibilityState,
 } from "@tanstack/react-table";
 
-import { Button } from "@/components/ui/button";
-
 import Modal from "@/components/Modal";
+import { Button } from "@/components/ui/button";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Input } from "@/components/ui/input";
 import {
@@ -34,38 +33,133 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
-import { IconPlus } from "@tabler/icons-react";
-import axios from "axios";
 import {
-	ChevronLeft,
-	ChevronRight,
-	ChevronsLeft,
-	ChevronsRight,
-} from "lucide-react";
-import { getSession } from "next-auth/react";
-import React, { useEffect, useState } from "react";
+	IconArrowDown,
+	IconArrowsSort,
+	IconArrowUp,
+	IconLoader2,
+	IconPlus,
+	IconSearch,
+	IconX,
+} from "@tabler/icons-react";
+import axios from "axios";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useSession } from "next-auth/react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { DateRange } from "react-day-picker";
 import { toast } from "react-toastify";
+
+// Same route that the customer list, edit and delete actions use
+const CUSTOMERS_API = "/api/admin/customers";
 
 interface DataTableProps<TData, TValue> {
 	columns: ColumnDef<TData, TValue>[];
 	data: TData[];
-	onStaffAdded?: () => void;
+	// Reloads the list after a customer is added
+	onStaffAdded: () => void | Promise<void>;
 }
 
-interface ApiResponse {
-	id: string;
-	first_name: string;
-	last_name: string;
-	email: string;
-	picture: string | null;
-	staff_code: string;
-	role: string;
-	is_active: boolean;
-	last_logged_in: string | null;
-	created_at: string;
-	updated_at: string;
-	status?: string;
+// Customer fields used for searching and date filtering
+interface SearchableCustomer {
+	_id?: string;
+	firstName?: string;
+	lastName?: string;
+	otherName?: string;
+	email?: string;
+	phone?: string;
+	createdAt?: string;
+}
+
+const EMPTY_FORM = {
+	firstName: "",
+	lastName: "",
+	email: "",
+	phone: "",
+	address: "",
+	gender: "",
+};
+
+const FORM_FIELDS = [
+	{ key: "firstName", label: "First name", type: "text", required: true },
+	{ key: "lastName", label: "Last name", type: "text", required: true },
+	{ key: "email", label: "Email address", type: "email", required: true },
+	{ key: "phone", label: "Phone number", type: "tel", required: false },
+	{ key: "address", label: "Home address", type: "text", required: false },
+] as const;
+
+const inputClass =
+	"h-11 w-full rounded-lg border-slate-300 text-sm text-slate-900";
+const DEFAULT_PAGE_SIZE = 50;
+const PAGE_SIZES = [10, 25, 50, 100];
+// A page size large enough to hold every row
+const ALL_ROWS = Number.MAX_SAFE_INTEGER;
+
+const pageButtonClass =
+	"inline-flex h-9 min-w-[36px] items-center justify-center rounded-lg border px-2 text-sm font-medium tabular-nums transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-40";
+const idlePageClass =
+	"border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50";
+const currentPageClass = "border-[#126aa1] bg-[#126aa1] text-white";
+
+// First, last and the pages around the current one, with gaps in between
+function getPageItems(current: number, total: number): (number | "gap")[] {
+	if (total <= 7) return Array.from({ length: total }, (_, i) => i);
+
+	const start = Math.max(1, Math.min(current - 1, total - 4));
+	const end = Math.min(total - 2, Math.max(current + 1, 3));
+	const middle = Array.from({ length: end - start + 1 }, (_, i) => start + i);
+
+	return [
+		0,
+		...(start > 1 ? ["gap" as const] : []),
+		...middle,
+		...(end < total - 2 ? ["gap" as const] : []),
+		total - 1,
+	];
+}
+
+// Every word typed must appear somewhere in the name, email or phone number
+const matchesSearch: FilterFn<any> = (row, _columnId, search: string) => {
+	const c = row.original as SearchableCustomer;
+	const text = [c.firstName, c.lastName, c.otherName, c.email, c.phone]
+		.filter(Boolean)
+		.join(" ")
+		.toLowerCase();
+
+	return search
+		.toLowerCase()
+		.split(/\s+/)
+		.filter(Boolean)
+		.every((word) => text.includes(word));
+};
+
+// Includes the whole of the first and last day. One date on its own filters nothing.
+function filterByDateRange<T>(rows: T[], range: DateRange | undefined) {
+	if (!range?.from || !range?.to) return rows;
+
+	const start = new Date(range.from);
+	start.setHours(0, 0, 0, 0);
+	const end = new Date(range.to);
+	end.setHours(23, 59, 59, 999);
+
+	return rows.filter((row) => {
+		const { createdAt } = row as SearchableCustomer;
+		if (!createdAt) return false;
+
+		const joined = new Date(createdAt);
+		return joined >= start && joined <= end;
+	});
+}
+
+function getErrorMessage(error: unknown) {
+	if (axios.isAxiosError(error)) {
+		const body = error.response?.data;
+		// toast needs text, so ignore anything that isn't a string
+		const message = [body?.error, body?.message].find(
+			(value) => typeof value === "string",
+		);
+		if (message) return message as string;
+	}
+	return "Couldn't add the customer. Try again.";
 }
 
 export function CustomerDataTable<TData, TValue>({
@@ -73,395 +167,456 @@ export function CustomerDataTable<TData, TValue>({
 	data,
 	onStaffAdded,
 }: DataTableProps<TData, TValue>) {
-	const [sorting, setSorting] = React.useState<SortingState>([]);
-	const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
-		[]
-	);
-	const [columnVisibility, setColumnVisibility] =
-		React.useState<VisibilityState>({});
+	const { data: session } = useSession();
+	const accessToken = (session as { accessToken?: string } | null)?.accessToken;
+
+	const [sorting, setSorting] = useState<SortingState>([]);
 	const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
 	const [globalFilter, setGlobalFilter] = useState("");
-	const [isModalOpen, setModalOpen] = useState(false);
-	const [tableData, setTableData] = useState<TData[]>(data);
-	const [isLoading, setIsLoading] = useState(false);
-
 	const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
+	const [pagination, setPagination] = useState<PaginationState>({
+		pageIndex: 0,
+		pageSize: DEFAULT_PAGE_SIZE,
+	});
 
-	// State for form inputs
-	const [firstName, setFirstName] = useState("");
-	const [lastName, setLastName] = useState("");
-	const [email, setEmail] = useState("");
-	const [phone, setPhone] = useState("");
-	const [address, setAddress] = useState("");
+	const [isModalOpen, setModalOpen] = useState(false);
+	const [form, setForm] = useState(EMPTY_FORM);
+	const [isAdding, setIsAdding] = useState(false);
 
-	const openModal = () => setModalOpen(true);
-	const closeModal = () => setModalOpen(false);
+	// Derived from the data prop, so a refresh keeps the date filter applied
+	const filteredData = useMemo(
+		() => filterByDateRange(data, dateRange),
+		[data, dateRange],
+	);
 
-	// Sync `tableData` with `data` prop
+	const goToFirstPage = () =>
+		setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+
+	const table = useReactTable({
+		data: filteredData,
+		columns,
+		// Keeps selection on the right customer after a delete or refresh
+		getRowId: (row, index) => (row as SearchableCustomer)._id ?? String(index),
+		getCoreRowModel: getCoreRowModel(),
+		getFilteredRowModel: getFilteredRowModel(),
+		getSortedRowModel: getSortedRowModel(),
+		getPaginationRowModel: getPaginationRowModel(),
+		globalFilterFn: matchesSearch,
+		// Stay on the current page after editing or suspending someone
+		autoResetPageIndex: false,
+		onSortingChange: (updater) => {
+			setSorting(updater);
+			goToFirstPage();
+		},
+		onRowSelectionChange: setRowSelection,
+		onPaginationChange: setPagination,
+		state: { sorting, rowSelection, globalFilter, pagination },
+	});
+
+	const totalRows = table.getFilteredRowModel().rows.length;
+	const pageCount = Math.max(table.getPageCount(), 1);
+	const { pageIndex, pageSize } = pagination;
+	const hasFilters = Boolean(globalFilter || dateRange);
+	const selectedCount = table.getFilteredSelectedRowModel().rows.length;
+
+	// Step back if the last row on the last page is removed
 	useEffect(() => {
-		setTableData(data);
-	}, [data]);
+		if (pageIndex >= pageCount) {
+			setPagination((prev) => ({ ...prev, pageIndex: pageCount - 1 }));
+		}
+	}, [pageIndex, pageCount]);
 
-	// Function to filter data based on date range
-	const filterDataByDateRange = () => {
-		if (!dateRange?.from || !dateRange?.to) {
-			setTableData(data); // Reset to all data
+	const clearFilters = () => {
+		setGlobalFilter("");
+		setDateRange(undefined);
+		goToFirstPage();
+	};
+
+	const closeModal = () => {
+		if (!isAdding) setModalOpen(false);
+	};
+
+	const handleAddCustomer = async (event: FormEvent) => {
+		event.preventDefault();
+		if (isAdding) return;
+
+		if (!accessToken) {
+			toast.error("Your session has expired. Sign in again.");
 			return;
 		}
 
-		const filteredData = data.filter((farmer: any) => {
-			const dateJoined = new Date(farmer.date);
-			return dateJoined >= dateRange.from! && dateJoined <= dateRange.to!;
-		});
+		const { gender, ...details } = form;
+		const payload = {
+			...details,
+			firstName: form.firstName.trim(),
+			lastName: form.lastName.trim(),
+			email: form.email.trim(),
+			// Only sent when chosen
+			...(gender && { gender }),
+		};
 
-		setTableData(filteredData);
-	};
+		if (!payload.firstName || !payload.lastName || !payload.email) {
+			toast.error("Enter a first name, last name and email address.");
+			return;
+		}
 
-	useEffect(() => {
-		filterDataByDateRange();
-	}, [dateRange]);
-
-	const fetchStaffs = async () => {
+		setIsAdding(true);
 		try {
-			setIsLoading(true);
-			const session = await getSession();
+			const response = await axios.post(CUSTOMERS_API, payload, {
+				headers: { Authorization: `Bearer ${accessToken}` },
+			});
 
-			console.log("session", session);
-
-			const accessToken = session?.accessToken;
-			if (!accessToken) {
-				console.error("No access token found.");
-				setIsLoading(false);
+			if (response.data?.status && response.data.status !== "success") {
+				toast.error(response.data.error || "Couldn't add the customer.");
 				return;
 			}
 
-			const response = await axios.get<{
-				status: string;
-				message: string;
-				data: ApiResponse[];
-			}>("https://api.wowdev.com.ng/api/v1/user", {
-				headers: {
-					Accept: "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-			});
-
-			const fetchedData = response.data.data;
-
-			console.log("Staff Data:", fetchedData);
-
-			// Map the API response to match the `Staff` type
-			const mappedData = fetchedData.map((item) => ({
-				id: item.id,
-				name: `${item.first_name} ${item.last_name}` || "N/A",
-				date: item.created_at,
-				role: item.role,
-				staff: item.staff_code,
-				status: item.is_active ? "active" : "inactive",
-				email: item.email,
-			}));
-
-			console.log("Mapped Data:", mappedData);
-			setTableData(mappedData as TData[]);
+			toast.success("Customer added.");
+			setForm(EMPTY_FORM);
+			setModalOpen(false);
+			await onStaffAdded();
 		} catch (error) {
-			console.error("Error fetching user data:", error);
+			// The full error object includes the token and form details, so don't log it
+			console.error(
+				"Error adding customer:",
+				error instanceof Error ? error.message : "Unknown error",
+			);
+			toast.error(getErrorMessage(error));
 		} finally {
-			setIsLoading(false);
+			setIsAdding(false);
 		}
 	};
-
-	const handleAddStaff = async () => {
-		setIsLoading(true);
-		try {
-			const session = await getSession();
-			const accessToken = session?.accessToken;
-
-			if (!accessToken) {
-				console.error("No access token found.");
-				return;
-			}
-
-			const payload = {
-				firstName: firstName,
-				lastName: lastName,
-				email: email,
-				phone: phone,
-				address: address,
-			};
-
-			const response = await axios.post("/api/admin/customers", payload, {
-				headers: {
-					Accept: "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-			});
-
-			if (response.status === 200 || response.status === 201) {
-				if (onStaffAdded) {
-					onStaffAdded();
-				} else {
-					// Fallback to local fetch if callback not provided
-					await fetchStaffs();
-				}
-				toast.success("Staff member added successfully!");
-				closeModal();
-				setFirstName("");
-				setLastName("");
-				setEmail("");
-				setPhone("");
-				setAddress("");
-			}
-		} catch (error: unknown) {
-			if (axios.isAxiosError(error)) {
-				// Debug: log the exact error structure
-				console.log("Full error response:", error.response);
-				console.log("Error data:", error.response?.data);
-				console.log("Error message:", error.message);
-
-				// Try different possible error message locations
-				const errorMessage =
-					error.response?.data?.error || // if nested under error
-					error.response?.data?.message || // if nested under message
-					error.response?.data || // if direct string
-					error.message || // fallback to axios error message
-					"An error occurred. Please try again.";
-
-				console.log("Extracted error message:", errorMessage);
-				toast.error(errorMessage);
-			} else {
-				console.log("Unexpected error:", error);
-				toast.error("Unexpected error occurred.");
-			}
-		} finally {
-			setIsLoading(false);
-		}
-	};
-
-	const table = useReactTable({
-		data: tableData,
-		columns,
-		getCoreRowModel: getCoreRowModel(),
-		getPaginationRowModel: getPaginationRowModel(),
-		onSortingChange: setSorting,
-		getSortedRowModel: getSortedRowModel(),
-		onColumnFiltersChange: setColumnFilters,
-		getFilteredRowModel: getFilteredRowModel(),
-		onColumnVisibilityChange: setColumnVisibility,
-		onRowSelectionChange: setRowSelection,
-		onGlobalFilterChange: setGlobalFilter,
-		state: {
-			sorting,
-			columnFilters,
-			columnVisibility,
-			rowSelection,
-			globalFilter,
-		},
-	});
 
 	return (
-		<div className="rounded-lg border-[1px] py-0">
-			<Modal isOpen={isModalOpen} onClose={closeModal} title="Add Customer">
-				<div className="bg-white p-0 rounded-lg w-[600px] transition-transform ease-in-out form">
-					<div className="mt-3  pt-2">
-						<div className="flex flex-col gap-2">
-							<p className="text-xs text-primary-6">First Name</p>
-							<Input
-								type="text"
-								placeholder="Enter First Name"
-								className="focus:border-none mt-2"
-								value={firstName}
-								onChange={(e) => setFirstName(e.target.value)}
-							/>
-							<p className="text-xs text-primary-6">Last Name</p>
-							<Input
-								type="text"
-								placeholder="Enter Last Name"
-								className="focus:border-none mt-2"
-								value={lastName}
-								onChange={(e) => setLastName(e.target.value)}
-							/>
-							<p className="text-xs text-primary-6 mt-2">Email Address</p>
-							<Input
-								type="text"
-								placeholder="Enter Email Address"
-								className="focus:border-none mt-2"
-								value={email}
-								onChange={(e) => setEmail(e.target.value)}
-							/>
-							<p className="text-xs text-primary-6 mt-2">Phone Number</p>
-							<Input
-								type="text"
-								placeholder="Enter Phone Number"
-								className="focus:border-none mt-2"
-								value={phone}
-								onChange={(e) => setPhone(e.target.value)}
-							/>
-							<p className="text-xs text-primary-6 mt-2">Home Address</p>
-							<Input
-								type="text"
-								placeholder="Enter Home Address"
-								className="focus:border-none mt-2"
-								value={address}
-								onChange={(e) => setAddress(e.target.value)}
-							/>
-							<p className="text-xs text-primary-6 mt-2">Gender</p>
-							<Select>
-								<SelectTrigger className="w-full">
-									<SelectValue placeholder="Select Gender" />
-								</SelectTrigger>
-								<SelectContent className="bg-white option">
-									<SelectItem value="light">Male</SelectItem>
-									<SelectItem value="dark">Female</SelectItem>
-								</SelectContent>
-							</Select>
+		<div className="w-full min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white font-inter">
+			{isModalOpen && (
+				<Modal isOpen={isModalOpen} onClose={closeModal} title="Add customer">
+					<form
+						onSubmit={handleAddCustomer}
+						className="max-h-[75vh] w-full overflow-y-auto px-1 pt-3 md:w-[520px]">
+						<div className="grid gap-4 sm:grid-cols-2">
+							{FORM_FIELDS.map(({ key, label, type, required }) => (
+								<div
+									key={key}
+									className={key === "address" ? "sm:col-span-2" : ""}>
+									<label
+										htmlFor={`add-${key}`}
+										className="mb-1.5 block text-sm font-medium text-slate-700">
+										{label}
+										{!required && (
+											<span className="font-normal text-slate-400">
+												{" "}
+												(optional)
+											</span>
+										)}
+									</label>
+									<Input
+										id={`add-${key}`}
+										type={type}
+										required={required}
+										className={inputClass}
+										value={form[key]}
+										onChange={(e) =>
+											setForm({ ...form, [key]: e.target.value })
+										}
+									/>
+								</div>
+							))}
+							<div className="sm:col-span-2">
+								<p
+									id="add-gender-label"
+									className="mb-1.5 text-sm font-medium text-slate-700">
+									Gender
+									<span className="font-normal text-slate-400">
+										{" "}
+										(optional)
+									</span>
+								</p>
+								<Select
+									value={form.gender}
+									onValueChange={(gender) => setForm({ ...form, gender })}>
+									<SelectTrigger
+										aria-labelledby="add-gender-label"
+										className={inputClass}>
+										<SelectValue placeholder="Select gender" />
+									</SelectTrigger>
+									<SelectContent className="bg-white">
+										<SelectItem value="male">Male</SelectItem>
+										<SelectItem value="female">Female</SelectItem>
+									</SelectContent>
+								</Select>
+							</div>
 						</div>
-						<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
-						<div className="flex flex-row justify-end items-center gap-3 font-inter">
+
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
 							<Button
-								className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-								onClick={closeModal}>
+								type="button"
+								onClick={closeModal}
+								disabled={isAdding}
+								className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
 								Cancel
 							</Button>
 							<Button
-								className="bg-primary-1 text-white font-inter text-xs"
-								onClick={handleAddStaff}
-								disabled={isLoading}>
-								{isLoading ? "Adding Customer..." : "Add Customer"}
+								type="submit"
+								disabled={isAdding}
+								className="h-10 rounded-lg bg-primary-1 px-4 text-sm font-semibold text-white hover:bg-primary-1 hover:brightness-110">
+								{isAdding && (
+									<IconLoader2 size={16} className="mr-2 animate-spin" />
+								)}
+								{isAdding ? "Adding..." : "Add customer"}
 							</Button>
 						</div>
-					</div>
-				</div>
-			</Modal>
+					</form>
+				</Modal>
+			)}
 
-			<div className="p-3 flex flex-row justify-between border-b-[1px] border-[#E2E4E9] bg-white items-center gap-20 max-w-full rounded-lg">
-				<div className="p-3 flex flex-row justify-start items-center gap-3 w-full ">
-					<Input
-						placeholder="Search Customer..."
-						value={globalFilter}
-						onChange={(e) => setGlobalFilter(e.target.value)}
-						className="focus:border-none bg-[#F9FAFB]"
+			{/* Toolbar */}
+			<div className="flex flex-col gap-3 border-b border-slate-200 p-4 lg:flex-row lg:items-center">
+				<div className="flex h-11 w-[400px] items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10 lg:max-w-md">
+					<IconSearch
+						size={18}
+						aria-hidden="true"
+						className="shrink-0 text-slate-400"
 					/>
-
-					<div className="w-[250px]">
-						<DateRangePicker dateRange={dateRange} onSelect={setDateRange} />
-					</div>
+					<input
+						type="text"
+						inputMode="search"
+						aria-label="Search customers"
+						placeholder="Search name, email or phone"
+						value={globalFilter}
+						onChange={(e) => {
+							setGlobalFilter(e.target.value);
+							goToFirstPage();
+						}}
+						className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
+					/>
+					{globalFilter && (
+						<button
+							type="button"
+							aria-label="Clear search"
+							onClick={() => {
+								setGlobalFilter("");
+								goToFirstPage();
+							}}
+							className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700">
+							<IconX size={15} />
+						</button>
+					)}
+				</div>
+				<div className="flex flex-wrap items-center gap-3 lg:ml-auto">
+					<DateRangePicker
+						dateRange={dateRange}
+						onSelect={(range) => {
+							setDateRange(range);
+							goToFirstPage();
+						}}
+					/>
+					{hasFilters && (
+						<button
+							type="button"
+							onClick={clearFilters}
+							className="text-sm font-medium text-slate-600 underline-offset-4 hover:underline">
+							Clear filters
+						</button>
+					)}
 					<Button
-						className="bg-primary-1 text-white font-inter"
-						onClick={openModal}>
-						<IconPlus /> Add New Customer
+						type="button"
+						onClick={() => setModalOpen(true)}
+						className="inline-flex h-11 flex-row items-center gap-2 whitespace-nowrap rounded-xl bg-primary-1 px-4 text-sm font-semibold text-white hover:bg-primary-1 hover:brightness-110">
+						<IconPlus size={18} />
+						Add customer
 					</Button>
 				</div>
 			</div>
 
-			<Table>
-				<TableHeader>
-					{table.getHeaderGroups().map((headerGroup) => (
-						<TableRow key={headerGroup.id} className="bg-primary-3">
-							{headerGroup.headers.map((header) => {
-								return (
-									<TableHead key={header.id} className="bg-primary-3 text-xs">
-										{header.isPlaceholder
-											? null
-											: flexRender(
-													header.column.columnDef.header,
-													header.getContext()
-											  )}
-									</TableHead>
-								);
-							})}
-						</TableRow>
-					))}
-				</TableHeader>
-				<TableBody className="bg-white">
-					{table.getRowModel().rows?.length ? (
-						table.getRowModel().rows.map((row) => (
+			<div className="overflow-x-auto">
+				<Table className="w-full">
+					<TableHeader>
+						{table.getHeaderGroups().map((headerGroup) => (
 							<TableRow
-								key={row.id}
-								data-state={row.getIsSelected() && "selected"}>
-								{row.getVisibleCells().map((cell) => (
-									<TableCell key={cell.id}>
-										{flexRender(cell.column.columnDef.cell, cell.getContext())}
-									</TableCell>
-								))}
+								key={headerGroup.id}
+								className="bg-slate-50 hover:bg-slate-50">
+								{headerGroup.headers.map((header) => {
+									const sorted = header.column.getIsSorted();
+									const isSortable =
+										typeof header.column.columnDef.header === "string" &&
+										header.column.getCanSort();
+									const content = header.isPlaceholder
+										? null
+										: flexRender(
+												header.column.columnDef.header,
+												header.getContext(),
+											);
+									const SortIcon =
+										sorted === "asc"
+											? IconArrowUp
+											: sorted === "desc"
+												? IconArrowDown
+												: IconArrowsSort;
+
+									return (
+										<TableHead
+											key={header.id}
+											aria-sort={
+												sorted === "asc"
+													? "ascending"
+													: sorted === "desc"
+														? "descending"
+														: undefined
+											}
+											className="h-11 whitespace-nowrap px-4 text-xs font-medium text-slate-500">
+											{isSortable ? (
+												<button
+													type="button"
+													onClick={header.column.getToggleSortingHandler()}
+													className="inline-flex items-center gap-1.5 hover:text-slate-900">
+													{content}
+													<SortIcon
+														size={14}
+														aria-hidden="true"
+														className={
+															sorted ? "text-slate-900" : "text-slate-400"
+														}
+													/>
+												</button>
+											) : (
+												content
+											)}
+										</TableHead>
+									);
+								})}
 							</TableRow>
-						))
-					) : (
-						<TableRow>
-							<TableCell
-								colSpan={columns.length}
-								className="h-24 text-left text-xs text-primary-6">
-								No results.
-							</TableCell>
-						</TableRow>
-					)}
-				</TableBody>
-			</Table>
-			<div className="flex items-center justify-between bg-white rounded-lg py-3 px-2 border-t-[1px] border-gray-300 mt-2">
-				<div className="flex-1 text-xs text-primary-6 text-muted-foreground">
-					{table.getFilteredSelectedRowModel().rows.length} of{" "}
-					{table.getFilteredRowModel().rows.length} row(s) selected.
+						))}
+					</TableHeader>
+					<TableBody>
+						{table.getRowModel().rows.length ? (
+							table.getRowModel().rows.map((row) => (
+								<TableRow
+									key={row.id}
+									data-state={row.getIsSelected() ? "selected" : undefined}
+									className="border-slate-100 hover:bg-slate-50 data-[state=selected]:bg-sky-50">
+									{row.getVisibleCells().map((cell) => (
+										<TableCell key={cell.id} className="px-4 py-3">
+											{flexRender(
+												cell.column.columnDef.cell,
+												cell.getContext(),
+											)}
+										</TableCell>
+									))}
+								</TableRow>
+							))
+						) : (
+							<TableRow>
+								<TableCell
+									colSpan={columns.length}
+									className="h-40 text-center">
+									<p className="text-sm font-medium text-slate-900">
+										{hasFilters ? "No matching customers" : "No customers yet"}
+									</p>
+									<p className="mt-1 text-sm text-slate-500">
+										{hasFilters
+											? "Try a different search or date range."
+											: "Select Add customer to create the first one."}
+									</p>
+								</TableCell>
+							</TableRow>
+						)}
+					</TableBody>
+				</Table>
+			</div>
+
+			{/* Footer */}
+			<div className="flex flex-col items-center gap-3 border-t border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 xl:flex-row xl:justify-between">
+				<div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+					<p aria-live="polite">
+						{totalRows ? (
+							<>
+								Showing{" "}
+								<span className="font-semibold text-slate-900">
+									{pageIndex * pageSize + 1}–
+									{Math.min((pageIndex + 1) * pageSize, totalRows)}
+								</span>{" "}
+								of{" "}
+								<span className="font-semibold text-slate-900">
+									{totalRows}
+								</span>
+							</>
+						) : (
+							"Showing 0 customers"
+						)}
+						{selectedCount > 0 && ` (${selectedCount} selected)`}
+					</p>
+
+					<label className="flex items-center gap-2">
+						Rows per page
+						<select
+							value={pageSize === ALL_ROWS ? "all" : String(pageSize)}
+							onChange={(e) =>
+								setPagination({
+									pageIndex: 0,
+									pageSize:
+										e.target.value === "all"
+											? ALL_ROWS
+											: Number(e.target.value),
+								})
+							}
+							className="h-9 w-[84px] cursor-pointer rounded-lg border border-slate-200 bg-white px-2 text-sm font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#126aa1]">
+							{PAGE_SIZES.map((size) => (
+								<option key={size} value={size}>
+									{size}
+								</option>
+							))}
+							<option value="all">All</option>
+						</select>
+					</label>
 				</div>
-				<div className="flex items-center space-x-10 lg:space-x-10 gap-3">
-					<div className="flex items-center space-x-4 gap-2">
-						<p className="text-xs text-primary-6 font-medium">Rows per page</p>
-						<Select
-							value={`${table.getState().pagination.pageSize}`}
-							onValueChange={(value) => {
-								table.setPageSize(Number(value));
-							}}>
-							<SelectTrigger className="h-8 w-[70px] bg-white z-10">
-								<SelectValue
-									placeholder={table.getState().pagination.pageSize}
-								/>
-							</SelectTrigger>
-							<SelectContent side="top" className="bg-white">
-								{[5, 10, 20, 30, 40, 50].map((pageSize) => (
-									<SelectItem key={pageSize} value={`${pageSize}`}>
-										{pageSize}
-									</SelectItem>
-								))}
-							</SelectContent>
-						</Select>
-					</div>
-					<div className="flex w-[100px] items-center justify-center font-medium text-xs text-primary-6">
-						{table.getState().pagination.pageIndex + 1} of{" "}
-						{table.getPageCount()} pages
-					</div>
-					<div className="flex items-center space-x-5 gap-2">
-						<Button
-							variant="outline"
-							className="hidden h-8 w-8 p-0 lg:flex"
-							onClick={() => table.setPageIndex(0)}
-							disabled={!table.getCanPreviousPage()}>
-							<span className="sr-only">Go to first page</span>
-							<ChevronsLeft />
-						</Button>
-						<Button
-							variant="outline"
-							className="h-8 w-8 p-0"
+
+				{pageCount > 1 && (
+					<nav
+						aria-label="Pagination"
+						className="flex flex-wrap items-center justify-center gap-1.5">
+						<button
+							type="button"
+							aria-label="Previous page"
 							onClick={() => table.previousPage()}
-							disabled={!table.getCanPreviousPage()}>
-							<span className="sr-only">Go to previous page</span>
-							<ChevronLeft />
-						</Button>
-						<Button
-							variant="outline"
-							className="h-8 w-8 p-0"
+							disabled={!table.getCanPreviousPage()}
+							className={`${pageButtonClass} ${idlePageClass}`}>
+							<ChevronLeft className="h-4 w-4" />
+						</button>
+
+						{getPageItems(pageIndex, pageCount).map((item, i) =>
+							item === "gap" ? (
+								<span
+									key={`gap-${i}`}
+									aria-hidden="true"
+									className="px-1 text-slate-400">
+									…
+								</span>
+							) : (
+								<button
+									key={item}
+									type="button"
+									aria-label={`Page ${item + 1}`}
+									aria-current={item === pageIndex ? "page" : undefined}
+									onClick={() => table.setPageIndex(item)}
+									className={`${pageButtonClass} ${
+										item === pageIndex ? currentPageClass : idlePageClass
+									}`}>
+									{item + 1}
+								</button>
+							),
+						)}
+
+						<button
+							type="button"
+							aria-label="Next page"
 							onClick={() => table.nextPage()}
-							disabled={!table.getCanNextPage()}>
-							<span className="sr-only">Go to next page</span>
-							<ChevronRight />
-						</Button>
-						<Button
-							variant="outline"
-							className="hidden h-8 w-8 p-0 lg:flex"
-							onClick={() => table.setPageIndex(table.getPageCount() - 1)}
-							disabled={!table.getCanNextPage()}>
-							<span className="sr-only">Go to last page</span>
-							<ChevronsRight />
-						</Button>
-					</div>
-				</div>
+							disabled={!table.getCanNextPage()}
+							className={`${pageButtonClass} ${idlePageClass}`}>
+							<ChevronRight className="h-4 w-4" />
+						</button>
+					</nav>
+				)}
 			</div>
 		</div>
 	);

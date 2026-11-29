@@ -1,788 +1,929 @@
-// app/admin/customers/[id]/page.jsx
+// app/admin/customers/[id]/page.tsx
 "use client";
 
 import HeaderBox from "@/components/HeaderBox";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import Modal from "@/components/Modal";
 import {
-	Table,
-	TableBody,
-	TableCell,
-	TableHead,
-	TableHeader,
-	TableRow,
-} from "@/components/ui/table";
-import {
-	Calendar,
-	CheckCircle,
-	Eye,
-	Loader2,
-	RefreshCw,
-	XCircle,
-} from "lucide-react";
+	IconAlertCircle,
+	IconArrowLeft,
+	IconCheck,
+	IconEye,
+	IconEyeOff,
+	IconLoader2,
+	IconRefresh,
+	IconX,
+} from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
+import Link from "next/link";
 import { useParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { toast } from "react-toastify";
+
+const CUSTOMERS_ROUTE = "/customers";
 
 interface Customer {
 	_id: string;
 	firstName: string;
 	lastName: string;
-	otherName: string;
-	phone: string;
-	email: string;
-	isEmailVerified: boolean;
-	savingsBalance: number;
-	totalInvestment: number;
-	totalLoans: number;
-	totalAuctions: number;
-	createdAt: string;
-	updatedAt: string;
-	bvn: string;
-	dob: string;
-	gender: string;
-	kycCompleted: boolean;
-	membershipApplicationDate: string;
-	membershipApprovalDate: string;
-	membershipLevel: string;
-	membershipStatus: string;
-	profession: string;
-	source_of_income: string;
-	accountNumber: string;
-	address: string;
-	bank: string;
+	otherName?: string;
+	phone?: string;
+	email?: string;
+	isEmailVerified?: boolean;
+	savingsBalance?: number;
+	totalInvestment?: number;
+	totalLoans?: number;
+	totalAuctions?: number;
+	createdAt?: string;
+	updatedAt?: string;
+	bvn?: string;
+	dob?: string;
+	gender?: string;
+	kycCompleted?: boolean;
+	membershipApplicationDate?: string;
+	membershipApprovalDate?: string;
+	membershipLevel?: string;
+	membershipStatus?: string;
+	profession?: string;
+	source_of_income?: string;
+	address?: string;
+	// The customer list uses account_number and bank_name
+	account_number?: string;
+	accountNumber?: string;
+	bank_name?: string;
+	bank?: string;
 }
 
-interface Saving {
+interface MoneyRecord {
 	_id: string;
-	amount: number;
-	currentBalance: number;
-	reason: string;
-	type: string;
-	status: string;
-	createdAt: string;
-	verifiedAt?: string;
-	rejectedAt?: string;
-	notes?: string;
-	rejectionReason?: string;
-	targetAmount?: number;
-}
-
-interface Withdrawal {
-	_id: string;
-	amount: number;
-	accountName: string;
-	bankName: string;
-	accountNumber: string;
-	routingNumber?: string;
-	notes?: string;
+	amount?: number;
 	status: string;
 	createdAt: string;
 	updatedAt?: string;
+	notes?: string;
 }
 
-export default function CustomerDetailsPage() {
-	const { id } = useParams();
-	const { data: session } = useSession();
-	const accessToken = session?.accessToken;
-	const [customer, setCustomer] = useState<Customer | null>(null);
-	const [savings, setSavings] = useState<Saving[]>([]);
-	const [withdrawals, setWithdrawals] = useState<Withdrawal[]>([]);
-	const [loading, setLoading] = useState(true);
-	const [savingsLoading, setSavingsLoading] = useState(false);
-	const [withdrawalsLoading, setWithdrawalsLoading] = useState(false);
-	const [refreshing, setRefreshing] = useState(false);
-	const [activeTab, setActiveTab] = useState("savings"); // "savings" or "withdrawals"
+interface Saving extends MoneyRecord {
+	reason?: string;
+	targetAmount?: number;
+	verifiedAt?: string;
+	rejectedAt?: string;
+	rejectionReason?: string;
+}
+
+interface Withdrawal extends MoneyRecord {
+	accountName?: string;
+	bankName?: string;
+	accountNumber?: string;
+}
+
+type RecordKind = "saving" | "withdrawal";
+type Decision = "approve" | "reject";
+
+type Dialog =
+	| { mode: "decide"; decision: Decision; kind: "saving"; record: Saving }
+	| {
+			mode: "decide";
+			decision: Decision;
+			kind: "withdrawal";
+			record: Withdrawal;
+	  }
+	| { mode: "view"; kind: "saving"; record: Saving }
+	| { mode: "view"; kind: "withdrawal"; record: Withdrawal };
+
+/* ---------- Formatting ---------- */
+
+const currencyFormatter = new Intl.NumberFormat("en-NG", {
+	style: "currency",
+	currency: "NGN",
+});
+
+const formatCurrency = (amount?: number | null) =>
+	amount === undefined || amount === null
+		? "—"
+		: currencyFormatter.format(amount);
+
+// Missing or invalid dates show a dash, not 1 January 1970
+const formatDate = (
+	value?: string,
+	options: Intl.DateTimeFormatOptions = {},
+) => {
+	if (!value) return "—";
+	const date = new Date(value);
+	if (Number.isNaN(date.getTime())) return "—";
+	return date.toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+		...options,
+	});
+};
+
+const formatDateTime = (value?: string) =>
+	formatDate(value, { hour: "2-digit", minute: "2-digit" });
+
+const getAmount = (record: Saving | Withdrawal) =>
+	record.amount || (record as Saving).targetAmount || 0;
+
+/* ---------- Data loading ---------- */
+
+const selectCustomer = (body: any): Customer => {
+	if (!body?.data) throw new Error("Customer missing from response");
+	return body.data;
+};
+
+const selectSavings = (body: any): Saving[] => {
+	if (body?.status !== "success") throw new Error("Invalid savings response");
+	return body.data?.savings ?? [];
+};
+
+const selectWithdrawals = (body: any): Withdrawal[] => {
+	if (!Array.isArray(body?.withdrawals)) {
+		throw new Error("Invalid withdrawals response");
+	}
+	return body.withdrawals;
+};
+
+// `select` must be defined outside the component so it stays the same
+function useResource<T>(
+	url: string | null,
+	token: string | undefined,
+	select: (body: unknown) => T,
+) {
+	const [result, setResult] = useState<{ url: string; data: T } | null>(null);
+	const [error, setError] = useState<{ url: string; status?: number } | null>(
+		null,
+	);
+	const [isLoading, setIsLoading] = useState(true);
+	const [version, setVersion] = useState(0);
 
 	useEffect(() => {
-		if (!id) return;
-		fetchCustomer();
-		fetchSavings();
-		fetchWithdrawals();
-	}, [id]);
+		// Wait until the session has provided a token
+		if (!url || !token) return;
 
-	const fetchCustomer = async () => {
-		try {
-			const res = await fetch(`/api/admin/customers/${id}`, {
-				method: "GET",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-			});
-			const data = await res.json();
-			setCustomer(data.data);
-		} catch (err) {
-			console.error("Error fetching customer:", err);
-		}
+		const controller = new AbortController();
+
+		const load = async () => {
+			setIsLoading(true);
+			setError(null);
+			let status: number | undefined;
+
+			try {
+				const response = await fetch(url, {
+					headers: { Authorization: `Bearer ${token}` },
+					cache: "no-store",
+					signal: controller.signal,
+				});
+				status = response.status;
+				if (!response.ok) throw new Error(`Request failed (${status})`);
+
+				setResult({ url, data: select(await response.json()) });
+			} catch (err) {
+				if (controller.signal.aborted) return;
+				console.error("Error loading data:", (err as Error).message);
+				setError({ url, status });
+			}
+			setIsLoading(false);
+		};
+
+		load();
+
+		return () => controller.abort();
+	}, [url, token, select, version]);
+
+	return {
+		// Never show one customer's data on another customer's page
+		data: result && result.url === url ? result.data : null,
+		error: error && error.url === url ? error : null,
+		isLoading,
+		reload: () => setVersion((v) => v + 1),
+	};
+}
+
+/* ---------- Small components ---------- */
+
+const cardClass = "rounded-2xl border border-slate-200 bg-white";
+const buttonClass =
+	"inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-50";
+const secondaryButton = `${buttonClass} border border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50`;
+
+const STATUS_STYLES: Record<string, string> = {
+	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	verified: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
+	rejected: "bg-red-50 text-red-700 ring-red-600/20",
+	suspended: "bg-red-50 text-red-700 ring-red-600/20",
+};
+
+function StatusBadge({ status = "none" }: { status?: string }) {
+	return (
+		<span
+			className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ring-inset ${
+				STATUS_STYLES[status] || "bg-slate-100 text-slate-600 ring-slate-500/20"
+			}`}>
+			<span
+				aria-hidden="true"
+				className="h-1.5 w-1.5 rounded-full bg-current"
+			/>
+			{status}
+		</span>
+	);
+}
+
+// Hides all but the last four characters until the admin chooses to see them
+function SensitiveValue({ value, label }: { value?: string; label: string }) {
+	const [isVisible, setIsVisible] = useState(false);
+	if (!value) return <>—</>;
+
+	const masked = `••••••${String(value).slice(-4)}`;
+
+	return (
+		<span className="inline-flex items-center gap-2 tabular-nums">
+			{isVisible ? value : masked}
+			<button
+				type="button"
+				onClick={() => setIsVisible((prev) => !prev)}
+				aria-label={`${isVisible ? "Hide" : "Show"} ${label}`}
+				className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+				{isVisible ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+			</button>
+		</span>
+	);
+}
+
+function DetailList({ items }: { items: [string, ReactNode][] }) {
+	return (
+		<dl className="divide-y divide-slate-100">
+			{items.map(([label, value]) => (
+				<div key={label} className="flex justify-between gap-4 py-3 text-sm">
+					<dt className="shrink-0 text-slate-500">{label}</dt>
+					<dd className="min-w-0 break-words text-right font-medium text-slate-900">
+						{value || "—"}
+					</dd>
+				</div>
+			))}
+		</dl>
+	);
+}
+
+function InfoCard({
+	title,
+	items,
+}: {
+	title: string;
+	items: [string, ReactNode][];
+}) {
+	return (
+		<section className={`${cardClass} p-5`}>
+			<h2 className="mb-1 text-base font-semibold text-slate-900">{title}</h2>
+			<DetailList items={items} />
+		</section>
+	);
+}
+
+function ErrorBanner({
+	message,
+	onRetry,
+}: {
+	message: string;
+	onRetry: () => void;
+}) {
+	return (
+		<div
+			role="alert"
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			<IconAlertCircle size={18} aria-hidden="true" />
+			<p className="flex-1">{message}</p>
+			<button type="button" onClick={onRetry} className={secondaryButton}>
+				Try again
+			</button>
+		</div>
+	);
+}
+
+function RecordsTable<T extends MoneyRecord>({
+	records,
+	detailHeading,
+	renderDetail,
+	canAct,
+	onDecide,
+	onView,
+	approveLabel,
+}: {
+	records: T[];
+	detailHeading: string;
+	renderDetail: (record: T) => ReactNode;
+	canAct: boolean;
+	onDecide: (decision: Decision, record: T) => void;
+	onView: (record: T) => void;
+	approveLabel: string;
+}) {
+	return (
+		<div className="overflow-x-auto rounded-xl border border-slate-200">
+			<table className="w-full text-sm">
+				<thead className="bg-slate-50 text-xs text-slate-500">
+					<tr>
+						{["Amount", detailHeading, "Date", "Status", "Actions"].map(
+							(heading) => (
+								<th
+									key={heading}
+									scope="col"
+									className={`whitespace-nowrap px-4 py-3 font-medium ${
+										heading === "Actions" ? "text-right" : "text-left"
+									}`}>
+									{heading}
+								</th>
+							),
+						)}
+					</tr>
+				</thead>
+				<tbody className="divide-y divide-slate-100">
+					{records.map((record) => {
+						const usesTarget =
+							!record.amount && Boolean((record as Saving).targetAmount);
+
+						return (
+							<tr key={record._id} className="hover:bg-slate-50">
+								<td className="whitespace-nowrap px-4 py-3 font-semibold tabular-nums text-slate-900">
+									{formatCurrency(getAmount(record))}
+									{usesTarget && (
+										<span className="block text-xs font-normal text-slate-500">
+											Target amount
+										</span>
+									)}
+								</td>
+								<td className="min-w-[160px] px-4 py-3 text-slate-700">
+									{renderDetail(record)}
+								</td>
+								<td className="whitespace-nowrap px-4 py-3 text-slate-600">
+									{formatDateTime(record.createdAt)}
+								</td>
+								<td className="px-4 py-3">
+									<StatusBadge status={record.status} />
+								</td>
+								<td className="px-4 py-3">
+									<div className="flex justify-end gap-2">
+										{record.status === "pending" ? (
+											<>
+												<button
+													type="button"
+													disabled={!canAct}
+													onClick={() => onDecide("approve", record)}
+													className={`${buttonClass} bg-emerald-700 text-white enabled:hover:bg-emerald-800`}>
+													<IconCheck size={16} aria-hidden="true" />
+													{approveLabel}
+												</button>
+												<button
+													type="button"
+													disabled={!canAct}
+													onClick={() => onDecide("reject", record)}
+													className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red-50`}>
+													<IconX size={16} aria-hidden="true" />
+													Reject
+												</button>
+											</>
+										) : (
+											<button
+												type="button"
+												onClick={() => onView(record)}
+												className={secondaryButton}>
+												<IconEye size={16} aria-hidden="true" />
+												View
+											</button>
+										)}
+									</div>
+								</td>
+							</tr>
+						);
+					})}
+				</tbody>
+			</table>
+		</div>
+	);
+}
+
+/* ---------- Page ---------- */
+
+export default function CustomerDetailsPage() {
+	const params = useParams();
+	const id = params?.id as string | undefined;
+	const { data: session, status } = useSession();
+	const accessToken = (session as { accessToken?: string } | null)?.accessToken;
+	const userParam = id ? encodeURIComponent(id) : "";
+
+	const customerRes = useResource(
+		id ? `/api/admin/customers/${userParam}` : null,
+		accessToken,
+		selectCustomer,
+	);
+	const savingsRes = useResource(
+		id ? `/api/admin/savings?userId=${userParam}&status=all` : null,
+		accessToken,
+		selectSavings,
+	);
+	const withdrawalsRes = useResource(
+		id ? `/api/admin/withdrawals?userId=${userParam}&status=all` : null,
+		accessToken,
+		selectWithdrawals,
+	);
+
+	const [activeTab, setActiveTab] = useState<RecordKind>("saving");
+	const [dialog, setDialog] = useState<Dialog | null>(null);
+	const [reason, setReason] = useState("");
+	const [isSubmitting, setIsSubmitting] = useState(false);
+	// Blocks a second request even before the button has re-rendered as disabled
+	const submitLock = useRef(false);
+
+	const isRefreshing =
+		customerRes.isLoading || savingsRes.isLoading || withdrawalsRes.isLoading;
+
+	const refreshAll = () => {
+		customerRes.reload();
+		savingsRes.reload();
+		withdrawalsRes.reload();
 	};
 
-	const fetchSavings = async () => {
-		try {
-			setSavingsLoading(true);
-			const res = await fetch(`/api/admin/savings?userId=${id}&status=all`, {
-				method: "GET",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-			});
-
-			if (!res.ok) {
-				throw new Error(`HTTP error! status: ${res.status}`);
-			}
-
-			const data = await res.json();
-			console.log("Savings API response:", data);
-
-			if (data.status === "success") {
-				setSavings(data.data.savings || []);
-			} else {
-				console.error("API returned error:", data.error);
-				setSavings([]);
-			}
-		} catch (err) {
-			console.error("Error fetching savings:", err);
-			setSavings([]);
-		} finally {
-			setSavingsLoading(false);
-		}
+	const openDialog = (next: Dialog) => {
+		setReason("");
+		setDialog(next);
 	};
 
-	// In your customer details page, update the fetchWithdrawals function:
-	const fetchWithdrawals = async () => {
+	const closeDialog = () => {
+		if (!isSubmitting) setDialog(null);
+	};
+
+	const handleDecision = async (event: FormEvent) => {
+		event.preventDefault();
+		if (dialog?.mode !== "decide" || submitLock.current) return;
+
+		const { kind, decision, record } = dialog;
+		const isSaving = kind === "saving";
+
+		if (decision === "reject" && !reason.trim()) {
+			toast.error("Enter a reason for rejecting this request.");
+			return;
+		}
+
+		submitLock.current = true;
+		setIsSubmitting(true);
+
+		const unknownOutcome =
+			"We couldn't confirm the result. Check the request's status before trying again.";
+
 		try {
-			setWithdrawalsLoading(true);
-			console.log("🔍 Fetching withdrawals for user ID:", id);
-
-			// First, let's test with the debug endpoint
-			const debugRes = await fetch(
-				`/api/admin/debug/withdrawals?userId=${id}`,
+			const response = await fetch(
+				isSaving ? "/api/admin/savings" : "/api/admin/withdrawals",
 				{
-					headers: {
-						Authorization: `Bearer ${accessToken}`,
-					},
-				}
-			);
-
-			const debugData = await debugRes.json();
-			console.log("🔍 DEBUG Results:", debugData);
-
-			// Then try the normal endpoint
-			const res = await fetch(
-				`/api/admin/withdrawals?userId=${id}&status=all`,
-				{
-					method: "GET",
+					method: "PATCH",
 					headers: {
 						"Content-Type": "application/json",
 						Authorization: `Bearer ${accessToken}`,
 					},
-				}
+					body: JSON.stringify({
+						[isSaving ? "savingId" : "withdrawalId"]: record._id,
+						action:
+							decision === "reject"
+								? "reject"
+								: isSaving
+									? "verify"
+									: "approve",
+						...(decision === "reject" && { notes: reason.trim() }),
+					}),
+				},
 			);
 
-			console.log("🔍 Withdrawals API response status:", res.status);
+			const body = await response.json().catch(() => null);
 
-			if (!res.ok) {
-				throw new Error(`HTTP error! status: ${res.status}`);
-			}
-
-			const data = await res.json();
-			console.log("🔍 Withdrawals API response data:", data);
-
-			if (data.withdrawals) {
-				console.log("🔍 Found withdrawals:", data.withdrawals.length);
-				setWithdrawals(data.withdrawals || []);
+			if (response.ok && body?.status === "success") {
+				const noun = isSaving ? "Savings request" : "Withdrawal";
+				const done =
+					decision === "reject"
+						? "rejected"
+						: isSaving
+							? "verified"
+							: "approved";
+				toast.success(`${noun} ${done}.`);
+			} else if (response.status >= 500 || !body) {
+				toast.error(unknownOutcome);
 			} else {
-				console.error("API returned error:", data.error);
-				setWithdrawals([]);
+				toast.error(body.error || "The request couldn't be completed.");
 			}
 		} catch (err) {
-			console.error("Error fetching withdrawals:", err);
-			setWithdrawals([]);
+			console.error("Error updating request:", (err as Error).message);
+			toast.error(unknownOutcome);
 		} finally {
-			setWithdrawalsLoading(false);
-			setLoading(false);
-			setRefreshing(false);
+			// Whatever happened, close and reload so the latest status is shown
+			submitLock.current = false;
+			setIsSubmitting(false);
+			setDialog(null);
+			refreshAll();
 		}
 	};
 
-	const handleRefresh = async () => {
-		setRefreshing(true);
-		await Promise.all([fetchCustomer(), fetchSavings(), fetchWithdrawals()]);
-	};
+	const customer = customerRes.data;
 
-	const handleVerifySaving = async (savingId: string) => {
-		try {
-			const res = await fetch(`/api/admin/savings`, {
-				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-				body: JSON.stringify({
-					savingId,
-					action: "verify",
-				}),
-			});
+	if (!customer) {
+		let content: ReactNode;
 
-			const data = await res.json();
-			if (data.status === "success") {
-				alert("Savings verified successfully and added to user's account");
-				handleRefresh();
-			} else {
-				alert(data.error || "Failed to verify savings");
-			}
-		} catch (err) {
-			console.error("Error verifying savings:", err);
-			alert("Failed to verify savings");
+		if (
+			status === "unauthenticated" ||
+			(status === "authenticated" && !accessToken)
+		) {
+			content = (
+				<p className="text-sm text-slate-600">
+					Sign in again to view this customer.
+				</p>
+			);
+		} else if (customerRes.error?.status === 404) {
+			content = <p className="text-sm text-slate-600">Customer not found.</p>;
+		} else if (customerRes.error) {
+			content = (
+				<ErrorBanner
+					message="Couldn't load this customer."
+					onRetry={customerRes.reload}
+				/>
+			);
+		} else {
+			content = (
+				<div role="status" className="flex h-64 items-center justify-center">
+					<IconLoader2 className="animate-spin text-[#126aa1]" />
+					<span className="sr-only">Loading customer</span>
+				</div>
+			);
 		}
-	};
 
-	const handleRejectSaving = async (savingId: string) => {
-		const reason = prompt("Enter rejection reason:");
-		if (!reason) return;
-
-		try {
-			const res = await fetch(`/api/admin/savings`, {
-				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-				body: JSON.stringify({
-					savingId,
-					action: "reject",
-					notes: reason,
-				}),
-			});
-
-			const data = await res.json();
-			if (data.status === "success") {
-				alert("Savings rejected successfully");
-				handleRefresh();
-			} else {
-				alert(data.error || "Failed to reject savings");
-			}
-		} catch (err) {
-			console.error("Error rejecting savings:", err);
-			alert("Failed to reject savings");
-		}
-	};
-
-	const handleApproveWithdrawal = async (withdrawalId: string) => {
-		try {
-			const res = await fetch(`/api/admin/withdrawals`, {
-				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-				body: JSON.stringify({
-					withdrawalId,
-					action: "approve",
-				}),
-			});
-
-			const data = await res.json();
-			if (data.status === "success") {
-				alert(
-					"Withdrawal approved successfully and amount deducted from user's account"
-				);
-				handleRefresh();
-			} else {
-				alert(data.error || "Failed to approve withdrawal");
-			}
-		} catch (err) {
-			console.error("Error approving withdrawal:", err);
-			alert("Failed to approve withdrawal");
-		}
-	};
-
-	const handleRejectWithdrawal = async (withdrawalId: string) => {
-		const reason = prompt("Enter rejection reason:");
-		if (!reason) return;
-
-		try {
-			const res = await fetch(`/api/admin/withdrawals`, {
-				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
-				body: JSON.stringify({
-					withdrawalId,
-					action: "reject",
-					notes: reason,
-				}),
-			});
-
-			const data = await res.json();
-			if (data.status === "success") {
-				alert("Withdrawal rejected successfully");
-				handleRefresh();
-			} else {
-				alert(data.error || "Failed to reject withdrawal");
-			}
-		} catch (err) {
-			console.error("Error rejecting withdrawal:", err);
-			alert("Failed to reject withdrawal");
-		}
-	};
-
-	const formatCurrency = (amount: number) => {
-		return new Intl.NumberFormat("en-NG", {
-			style: "currency",
-			currency: "NGN",
-		}).format(amount);
-	};
-
-	const formatDate = (dateString: string) => {
-		return new Date(dateString).toLocaleDateString("en-US", {
-			year: "numeric",
-			month: "short",
-			day: "numeric",
-			hour: "2-digit",
-			minute: "2-digit",
-		});
-	};
-
-	const getStatusBadge = (status: string) => {
-		switch (status) {
-			case "verified":
-			case "approved":
-				return <Badge className="bg-green-100 text-green-800">Approved</Badge>;
-			case "pending":
-				return <Badge className="bg-yellow-100 text-yellow-800">Pending</Badge>;
-			case "rejected":
-				return <Badge className="bg-red-100 text-red-800">Rejected</Badge>;
-			default:
-				return <Badge>{status}</Badge>;
-		}
-	};
-
-	if (loading) {
 		return (
-			<div className="flex justify-center items-center h-64">
-				<Loader2 className="h-6 w-6 animate-spin" />
-			</div>
+			<>
+				<HeaderBox title="Customer details" />
+				<div className="p-4 font-inter sm:p-6">{content}</div>
+			</>
 		);
 	}
 
-	if (!customer) {
-		return <div className="p-6">Customer not found.</div>;
-	}
+	const fullName =
+		[customer.firstName, customer.otherName, customer.lastName]
+			.filter(Boolean)
+			.join(" ") || "Unnamed customer";
+
+	const activeRes = activeTab === "saving" ? savingsRes : withdrawalsRes;
+	// No decisions on data that is loading or may be out of date
+	const canAct =
+		!activeRes.isLoading &&
+		!activeRes.error &&
+		!customerRes.isLoading &&
+		!customerRes.error;
+
+	const countPending = (records: MoneyRecord[] | null) =>
+		records?.filter((record) => record.status === "pending").length ?? 0;
+
+	const tabs = [
+		{
+			key: "saving",
+			label: "Savings requests",
+			pending: countPending(savingsRes.data),
+		},
+		{
+			key: "withdrawal",
+			label: "Withdrawal requests",
+			pending: countPending(withdrawalsRes.data),
+		},
+	] as const;
+
+	const getDialogTitle = (current: Dialog) => {
+		const noun = current.kind === "saving" ? "savings request" : "withdrawal";
+		if (current.mode === "view") {
+			return current.kind === "saving"
+				? "Savings details"
+				: "Withdrawal details";
+		}
+		if (current.decision === "reject") return `Reject ${noun}`;
+		return `${current.kind === "saving" ? "Verify" : "Approve"} ${noun}`;
+	};
+
+	const getDialogItems = (current: Dialog) => {
+		const items: [string, ReactNode][] = [
+			["Customer", fullName],
+			["Amount", formatCurrency(getAmount(current.record))],
+			["Requested", formatDateTime(current.record.createdAt)],
+		];
+
+		if (current.kind === "saving") {
+			const record = current.record;
+			if (!record.amount && record.targetAmount) {
+				items.splice(1, 1, [
+					"Target amount",
+					formatCurrency(record.targetAmount),
+				]);
+			}
+			items.push(["Reason", record.reason]);
+			if (record.verifiedAt) {
+				items.push(["Verified", formatDateTime(record.verifiedAt)]);
+			}
+			if (record.rejectedAt) {
+				items.push(["Rejected", formatDateTime(record.rejectedAt)]);
+			}
+			if (record.rejectionReason) {
+				items.push(["Rejection reason", record.rejectionReason]);
+			}
+		} else {
+			// Shown in full so the admin can check where the money is going
+			items.push(
+				["Account name", current.record.accountName],
+				["Bank", current.record.bankName],
+				["Account number", current.record.accountNumber],
+			);
+		}
+
+		if (current.mode === "view") items.push(["Status", current.record.status]);
+		if (current.record.notes) items.push(["Notes", current.record.notes]);
+
+		return items;
+	};
 
 	return (
 		<>
-			<HeaderBox title="Customer Details" />
-			<div className="p-6 space-y-6">
-				<Card>
-					<CardHeader>
-						<CardTitle>Personal Information</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableBody>
-								<TableRow>
-									<TableCell className="font-medium">Full Name</TableCell>
-									<TableCell>
-										{customer.firstName} {customer.otherName}{" "}
-										{customer.lastName}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Phone</TableCell>
-									<TableCell>{customer.phone}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Email</TableCell>
-									<TableCell>{customer.email}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Gender</TableCell>
-									<TableCell>{customer.gender}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Date of Birth</TableCell>
-									<TableCell>
-										{new Date(customer.dob).toLocaleDateString()}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Address</TableCell>
-									<TableCell>{customer.address}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">BVN</TableCell>
-									<TableCell>{customer.bvn}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Profession</TableCell>
-									<TableCell>{customer.profession}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">
-										Source of Income
-									</TableCell>
-									<TableCell>{customer.source_of_income}</TableCell>
-								</TableRow>
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
+			<HeaderBox title="Customer details" />
+			<div className="space-y-5 p-4 font-inter sm:p-6">
+				<div className="flex flex-wrap items-center justify-between gap-3">
+					<Link
+						href={CUSTOMERS_ROUTE}
+						className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 hover:text-slate-900">
+						<IconArrowLeft size={16} aria-hidden="true" />
+						All customers
+					</Link>
+					<button
+						type="button"
+						onClick={refreshAll}
+						disabled={isRefreshing}
+						className={secondaryButton}>
+						<IconRefresh
+							size={16}
+							aria-hidden="true"
+							className={isRefreshing ? "animate-spin" : ""}
+						/>
+						Refresh
+					</button>
+				</div>
 
-				{/* Membership Info */}
-				<Card>
-					<CardHeader>
-						<CardTitle>Membership Details</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableBody>
-								<TableRow>
-									<TableCell className="font-medium">
-										Membership Level
-									</TableCell>
-									<TableCell>{customer.membershipLevel}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">
-										Membership Status
-									</TableCell>
-									<TableCell
-										className={`${
-											customer.membershipStatus === "approved"
-												? "text-green-600"
-												: customer.membershipStatus === "suspended"
-												? "text-red-600"
-												: "text-yellow-600"
-										}`}>
-										{customer.membershipStatus}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">
-										Application Date
-									</TableCell>
-									<TableCell>
-										{new Date(
-											customer.membershipApplicationDate
-										).toLocaleDateString()}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Approval Date</TableCell>
-									<TableCell>
-										{new Date(
-											customer.membershipApprovalDate
-										).toLocaleDateString()}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">KYC Completed</TableCell>
-									<TableCell>{customer.kycCompleted ? "Yes" : "No"}</TableCell>
-								</TableRow>
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
+				{customerRes.error && (
+					<ErrorBanner
+						message="Couldn't refresh this customer. These details may be out of date."
+						onRetry={refreshAll}
+					/>
+				)}
 
-				{/* Account Info */}
-				<Card>
-					<CardHeader>
-						<CardTitle>Bank Details</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableBody>
-								<TableRow>
-									<TableCell className="font-medium">Bank</TableCell>
-									<TableCell>{customer.bank}</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Account Number</TableCell>
-									<TableCell>{customer.accountNumber}</TableCell>
-								</TableRow>
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
-
-				{/* Financial Info */}
-				<Card>
-					<CardHeader>
-						<CardTitle>Financial Summary</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>Savings</TableHead>
-									<TableHead>Investments</TableHead>
-									<TableHead>Loans</TableHead>
-									<TableHead>Auctions</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								<TableRow>
-									<TableCell>₦{customer?.savingsBalance}</TableCell>
-									<TableCell>₦{customer?.totalInvestment}</TableCell>
-									<TableCell>₦{customer?.totalLoans}</TableCell>
-									<TableCell>{customer?.totalAuctions}</TableCell>
-								</TableRow>
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
-
-				{/* System Info */}
-				<Card>
-					<CardHeader>
-						<CardTitle>System Info</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableBody>
-								<TableRow>
-									<TableCell className="font-medium">Email Verified</TableCell>
-									<TableCell>
-										{customer.isEmailVerified ? "Yes" : "No"}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Created At</TableCell>
-									<TableCell>
-										{new Date(customer.createdAt).toLocaleString()}
-									</TableCell>
-								</TableRow>
-								<TableRow>
-									<TableCell className="font-medium">Updated At</TableCell>
-									<TableCell>
-										{new Date(customer.updatedAt).toLocaleString()}
-									</TableCell>
-								</TableRow>
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
-
-				{/* Financial Management */}
-				<Card>
-					<CardHeader className="flex flex-row items-center justify-between">
-						<div>
-							<CardTitle>Financial Management</CardTitle>
-							<p className="text-sm text-gray-500 mt-1">
-								Current Balance: {formatCurrency(customer.savingsBalance)}
+				{/* Profile and balances */}
+				<section className={`${cardClass} overflow-hidden`}>
+					<div className="flex flex-wrap items-center gap-4 p-5">
+						<span
+							aria-hidden="true"
+							className="flex h-14 w-14 items-center justify-center rounded-full bg-primary-1 text-lg font-semibold uppercase text-white">
+							{`${customer.firstName?.[0] ?? ""}${customer.lastName?.[0] ?? ""}` ||
+								"?"}
+						</span>
+						<div className="min-w-0 flex-1">
+							<h2 className="text-xl font-semibold capitalize tracking-tight text-slate-900">
+								{fullName}
+							</h2>
+							<p className="break-words text-sm text-slate-500">
+								{[customer.email, customer.phone].filter(Boolean).join(", ")}
 							</p>
 						</div>
-						<div className="flex gap-2">
-							<Button
-								variant="outline"
-								onClick={handleRefresh}
-								disabled={refreshing}>
-								<RefreshCw
-									className={`h-4 w-4 mr-2 ${refreshing ? "animate-spin" : ""}`}
-								/>
-								Refresh
-							</Button>
-						</div>
-					</CardHeader>
-					<CardContent>
-						{/* Tab Navigation */}
-						<div className="flex border-b mb-4">
-							<button
-								className={`px-4 py-2 font-medium ${
-									activeTab === "savings"
-										? "border-b-2 border-primary text-primary"
-										: "text-gray-500"
-								}`}
-								onClick={() => setActiveTab("savings")}>
-								Savings Requests
-							</button>
-							<button
-								className={`px-4 py-2 font-medium ${
-									activeTab === "withdrawals"
-										? "border-b-2 border-primary text-primary"
-										: "text-gray-500"
-								}`}
-								onClick={() => setActiveTab("withdrawals")}>
-								Withdrawal Requests
-							</button>
-						</div>
+						<StatusBadge status={customer.membershipStatus} />
+					</div>
 
-						{/* Savings Tab */}
-						{activeTab === "savings" && (
-							<div>
-								<h4 className="font-semibold mb-2">Savings History</h4>
-								{savingsLoading ? (
-									<div className="flex justify-center py-4">
-										<Loader2 className="h-5 w-5 animate-spin" />
-									</div>
-								) : savings.length === 0 ? (
-									<p className="text-gray-500 text-center py-4">
-										No savings records found
-									</p>
-								) : (
-									<div className="border rounded-lg overflow-hidden">
-										<Table>
-											<TableHeader>
-												<TableRow>
-													<TableHead>Amount</TableHead>
-													<TableHead>Reason</TableHead>
-													<TableHead>Date</TableHead>
-													<TableHead>Status</TableHead>
-													<TableHead>Actions</TableHead>
-												</TableRow>
-											</TableHeader>
-											<TableBody>
-												{savings.map((saving) => (
-													<TableRow key={saving._id}>
-														<TableCell className="font-semibold">
-															{formatCurrency(
-																saving.amount || saving.targetAmount || 0
-															)}
-														</TableCell>
-														<TableCell>{saving.reason}</TableCell>
-														<TableCell>
-															<div className="flex items-center">
-																<Calendar className="h-4 w-4 mr-1" />
-																{formatDate(saving.createdAt)}
-															</div>
-														</TableCell>
-														<TableCell>
-															{getStatusBadge(saving.status)}
-														</TableCell>
-														<TableCell>
-															{saving.status === "pending" && (
-																<div className="flex gap-2">
-																	<Button
-																		size="sm"
-																		onClick={() =>
-																			handleVerifySaving(saving._id)
-																		}
-																		className="h-8 px-2">
-																		<CheckCircle className="h-4 w-4" />
-																	</Button>
-																	<Button
-																		size="sm"
-																		variant="destructive"
-																		onClick={() =>
-																			handleRejectSaving(saving._id)
-																		}
-																		className="h-8 px-2">
-																		<XCircle className="h-4 w-4" />
-																	</Button>
-																</div>
-															)}
-															{saving.status !== "pending" && (
-																<Button
-																	size="sm"
-																	variant="outline"
-																	className="h-8 px-2">
-																	<Eye className="h-4 w-4" />
-																</Button>
-															)}
-														</TableCell>
-													</TableRow>
-												))}
-											</TableBody>
-										</Table>
-									</div>
-								)}
+					<dl className="grid grid-cols-1 gap-px border-t border-slate-200 bg-slate-200 sm:grid-cols-2 xl:grid-cols-4">
+						{[
+							["Savings balance", formatCurrency(customer.savingsBalance)],
+							["Total investments", formatCurrency(customer.totalInvestment)],
+							["Total loans", formatCurrency(customer.totalLoans)],
+							["Total auctions", customer.totalAuctions ?? "—"],
+						].map(([label, value]) => (
+							<div key={label} className="bg-white p-5">
+								<dt className="text-sm text-slate-500">{label}</dt>
+								<dd className="mt-1 break-words text-2xl font-semibold tracking-tight tabular-nums text-slate-900">
+									{value}
+								</dd>
 							</div>
+						))}
+					</dl>
+				</section>
+
+				{/* Requests come first: they're what needs action */}
+				<section className={`${cardClass} p-5`}>
+					<h2 className="text-base font-semibold text-slate-900">Requests</h2>
+
+					<div className="mt-3 flex gap-1 overflow-x-auto border-b border-slate-200">
+						{tabs.map(({ key, label, pending }) => (
+							<button
+								key={key}
+								type="button"
+								aria-pressed={activeTab === key}
+								onClick={() => setActiveTab(key)}
+								className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium ${
+									activeTab === key
+										? "border-[#126aa1] text-[#126aa1]"
+										: "border-transparent text-slate-500 hover:text-slate-800"
+								}`}>
+								{label}
+								{pending > 0 && (
+									<span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">
+										{pending} pending
+									</span>
+								)}
+							</button>
+						))}
+					</div>
+
+					<div className="mt-4 space-y-3">
+						{activeRes.error && (
+							<ErrorBanner
+								message={
+									activeRes.data
+										? "Couldn't refresh requests. This list may be out of date."
+										: "Couldn't load requests."
+								}
+								onRetry={activeRes.reload}
+							/>
 						)}
 
-						{/* Withdrawals Tab */}
-						{activeTab === "withdrawals" && (
-							<div>
-								<h4 className="font-semibold mb-2">Withdrawal Requests</h4>
-								{withdrawalsLoading ? (
-									<div className="flex justify-center py-4">
-										<Loader2 className="h-5 w-5 animate-spin" />
-									</div>
-								) : withdrawals.length === 0 ? (
-									<p className="text-gray-500 text-center py-4">
-										No withdrawal requests found
-									</p>
-								) : (
-									<div className="border rounded-lg overflow-hidden">
-										<Table>
-											<TableHeader>
-												<TableRow>
-													<TableHead>Amount</TableHead>
-													<TableHead>Bank Details</TableHead>
-													<TableHead>Date</TableHead>
-													<TableHead>Status</TableHead>
-													<TableHead>Actions</TableHead>
-												</TableRow>
-											</TableHeader>
-											<TableBody>
-												{withdrawals.map((withdrawal) => (
-													<TableRow key={withdrawal._id}>
-														<TableCell className="font-semibold">
-															{formatCurrency(withdrawal.amount)}
-														</TableCell>
-														<TableCell>
-															<div className="text-sm">
-																<div>{withdrawal.accountName}</div>
-																<div>{withdrawal.bankName}</div>
-																<div className="text-gray-500">
-																	{withdrawal.accountNumber}
-																</div>
-															</div>
-														</TableCell>
-														<TableCell>
-															<div className="flex items-center">
-																<Calendar className="h-4 w-4 mr-1" />
-																{formatDate(withdrawal.createdAt)}
-															</div>
-														</TableCell>
-														<TableCell>
-															{getStatusBadge(withdrawal.status)}
-														</TableCell>
-														<TableCell>
-															{withdrawal.status === "pending" && (
-																<div className="flex gap-2">
-																	<Button
-																		size="sm"
-																		onClick={() =>
-																			handleApproveWithdrawal(withdrawal._id)
-																		}
-																		className="h-8 px-2 bg-green-600 hover:bg-green-700">
-																		<CheckCircle className="h-4 w-4" />
-																	</Button>
-																	<Button
-																		size="sm"
-																		variant="destructive"
-																		onClick={() =>
-																			handleRejectWithdrawal(withdrawal._id)
-																		}
-																		className="h-8 px-2">
-																		<XCircle className="h-4 w-4" />
-																	</Button>
-																</div>
-															)}
-															{withdrawal.status !== "pending" && (
-																<Button
-																	size="sm"
-																	variant="outline"
-																	className="h-8 px-2">
-																	<Eye className="h-4 w-4" />
-																</Button>
-															)}
-														</TableCell>
-													</TableRow>
-												))}
-											</TableBody>
-										</Table>
-									</div>
+						{!activeRes.data ? (
+							!activeRes.error && (
+								<div role="status" className="flex justify-center py-8">
+									<IconLoader2 className="animate-spin text-[#126aa1]" />
+									<span className="sr-only">Loading requests</span>
+								</div>
+							)
+						) : activeRes.data.length === 0 ? (
+							<p className="py-8 text-center text-sm text-slate-500">
+								{activeTab === "saving"
+									? "No savings requests yet."
+									: "No withdrawal requests yet."}
+							</p>
+						) : activeTab === "saving" ? (
+							<RecordsTable
+								records={savingsRes.data ?? []}
+								detailHeading="Reason"
+								renderDetail={(saving) => saving.reason || "—"}
+								approveLabel="Verify"
+								canAct={canAct}
+								onDecide={(decision, record) =>
+									openDialog({
+										mode: "decide",
+										decision,
+										kind: "saving",
+										record,
+									})
+								}
+								onView={(record) =>
+									openDialog({ mode: "view", kind: "saving", record })
+								}
+							/>
+						) : (
+							<RecordsTable
+								records={withdrawalsRes.data ?? []}
+								detailHeading="Bank details"
+								renderDetail={(withdrawal) => (
+									<>
+										<span className="block font-medium text-slate-900">
+											{withdrawal.accountName || "—"}
+										</span>
+										<span className="block text-slate-500">
+											{[withdrawal.bankName, withdrawal.accountNumber]
+												.filter(Boolean)
+												.join(", ")}
+										</span>
+									</>
 								)}
-							</div>
+								approveLabel="Approve"
+								canAct={canAct}
+								onDecide={(decision, record) =>
+									openDialog({
+										mode: "decide",
+										decision,
+										kind: "withdrawal",
+										record,
+									})
+								}
+								onView={(record) =>
+									openDialog({ mode: "view", kind: "withdrawal", record })
+								}
+							/>
 						)}
-					</CardContent>
-				</Card>
+					</div>
+				</section>
+
+				<div className="grid gap-5 lg:grid-cols-2">
+					<InfoCard
+						title="Personal information"
+						items={[
+							["Gender", customer.gender],
+							// Birth dates are read as UTC so the day doesn't shift by time zone
+							["Date of birth", formatDate(customer.dob, { timeZone: "UTC" })],
+							["Address", customer.address],
+							[
+								"BVN",
+								<SensitiveValue
+									key={`bvn-${id}`}
+									value={customer.bvn}
+									label="BVN"
+								/>,
+							],
+							["Profession", customer.profession],
+							["Source of income", customer.source_of_income],
+						]}
+					/>
+					<InfoCard
+						title="Membership"
+						items={[
+							["Level", customer.membershipLevel],
+							[
+								"Application date",
+								formatDate(customer.membershipApplicationDate),
+							],
+							["Approval date", formatDate(customer.membershipApprovalDate)],
+							["KYC completed", customer.kycCompleted ? "Yes" : "No"],
+						]}
+					/>
+					<InfoCard
+						title="Bank details"
+						items={[
+							["Bank", customer.bank_name || customer.bank],
+							[
+								"Account number",
+								<SensitiveValue
+									key={`account-${id}`}
+									value={customer.account_number || customer.accountNumber}
+									label="account number"
+								/>,
+							],
+						]}
+					/>
+					<InfoCard
+						title="Account activity"
+						items={[
+							["Email verified", customer.isEmailVerified ? "Yes" : "No"],
+							["Created", formatDateTime(customer.createdAt)],
+							["Last updated", formatDateTime(customer.updatedAt)],
+						]}
+					/>
+				</div>
 			</div>
+
+			{dialog && (
+				<Modal isOpen onClose={closeDialog} title={getDialogTitle(dialog)}>
+					<form
+						onSubmit={handleDecision}
+						className="max-h-[75vh] w-full overflow-y-auto px-1 pt-2 font-inter md:w-[460px]">
+						<DetailList items={getDialogItems(dialog)} />
+
+						{dialog.mode === "decide" && dialog.decision === "approve" && (
+							<p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+								{dialog.kind === "saving"
+									? "Verifying adds this saving to the customer's account."
+									: "Approving deducts this amount from the customer's account."}
+							</p>
+						)}
+
+						{dialog.mode === "decide" && dialog.decision === "reject" && (
+							<label className="mt-3 block text-sm font-medium text-slate-700">
+								Reason for rejection
+								<textarea
+									required
+									rows={3}
+									value={reason}
+									onChange={(e) => setReason(e.target.value)}
+									className="mt-1.5 w-full rounded-lg border border-slate-300 p-3 text-sm font-normal text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10"
+								/>
+							</label>
+						)}
+
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<button
+								type="button"
+								onClick={closeDialog}
+								disabled={isSubmitting}
+								className={secondaryButton}>
+								{dialog.mode === "view" ? "Close" : "Cancel"}
+							</button>
+							{dialog.mode === "decide" && (
+								<button
+									type="submit"
+									disabled={isSubmitting}
+									className={`${buttonClass} text-white ${
+										dialog.decision === "reject"
+											? "bg-red-600 enabled:hover:bg-red-700"
+											: "bg-emerald-700 enabled:hover:bg-emerald-800"
+									}`}>
+									{isSubmitting && (
+										<IconLoader2 size={16} className="animate-spin" />
+									)}
+									{isSubmitting ? "Please wait..." : getDialogTitle(dialog)}
+								</button>
+							)}
+						</div>
+					</form>
+				</Modal>
+			)}
 		</>
 	);
 }

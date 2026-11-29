@@ -1,196 +1,217 @@
+"use client";
+
 import { sidebarLinks } from "@/constants";
 import { cn } from "@/lib/utils";
-import { IconLogout, IconSettings } from "@tabler/icons-react";
+import {
+	IconChevronLeft,
+	IconLoader2,
+	IconLogout,
+	IconSettings,
+} from "@tabler/icons-react";
 import { signOut, useSession } from "next-auth/react";
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "react-toastify";
 
+const SETTINGS_ROUTE = "/system-settings";
+const LOGIN_ROUTE = "/admin/login";
+
+const itemClass =
+	"group relative flex h-11 w-full items-center justify-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-white";
+const idleClass = "text-white/70 hover:bg-white/[0.07] hover:text-white";
+const activeClass = "bg-white/[0.13] text-white";
+
 const Sidebar = () => {
 	const [isCollapsed, setIsCollapsed] = useState(false);
+	const [isSigningOut, setIsSigningOut] = useState(false);
 	const pathname = usePathname();
-	const isSettingsActive =
-		pathname === "/settings" || pathname.startsWith("/settings");
+	const router = useRouter();
 	const { data: session } = useSession();
 
-	const toggleSidebar = () => {
-		setIsCollapsed(!isCollapsed);
-	};
+	const isRouteActive = (route: string) =>
+		pathname === route || pathname.startsWith(`${route}/`);
+
+	// Below lg the sidebar is always an icon rail. From lg up, the toggle controls it.
+	const labelClass = cn("hidden truncate", !isCollapsed && "lg:block");
+	const alignClass = !isCollapsed && "lg:justify-start";
+
+	const email = session?.user?.email;
+	const roleLabel =
+		(session?.user as { role?: string } | undefined)?.role === "super_admin"
+			? "Super admin"
+			: "Admin";
 
 	const handleLogout = async () => {
+		setIsSigningOut(true);
 		try {
-			// Attempt sign out with redirect set to false
 			await signOut({ redirect: false });
-
-			// Sign-out is successful if no error occurs
-			toast.success("Logout successful!");
+			toast.success("Signed out.");
+			router.replace(LOGIN_ROUTE);
 		} catch (error) {
-			toast.error("Failed to log out. Please try again.");
+			toast.error("Couldn't sign out. Try again.");
 			console.error("Sign-out error:", error);
+			setIsSigningOut(false);
 		}
 	};
+
+	const renderLink = ({
+		route,
+		label,
+		icon,
+	}: {
+		route: string;
+		label: string;
+		icon: React.ReactNode;
+	}) => {
+		const isActive = isRouteActive(route);
+
+		return (
+			<Link
+				key={route}
+				href={route}
+				title={label}
+				aria-label={label}
+				aria-current={isActive ? "page" : undefined}
+				className={cn(
+					itemClass,
+					alignClass,
+					isActive ? activeClass : idleClass,
+				)}>
+				{isActive && (
+					<span
+						aria-hidden="true"
+						className="absolute -left-3 top-2.5 h-6 w-1 rounded-r-full bg-white"
+					/>
+				)}
+				{icon}
+				<span className={labelClass}>{label}</span>
+			</Link>
+		);
+	};
+
 	return (
-		<section
+		<aside
 			className={cn(
-				"sticky left-0 top-0 flex h-screen w-fit flex-col border-r-[1px] justify-between bg-primary-1 text-dark-3 max-sm:hidden z-10",
-				{
-					"lg:w-[80px]": isCollapsed,
-					"lg:w-[264px]": !isCollapsed,
-				}
+				"sticky left-0 top-0 z-10 flex h-screen w-[76px] shrink-0 flex-col bg-primary-1 font-inter transition-[width] duration-200 motion-reduce:transition-none max-sm:hidden",
+				!isCollapsed && "lg:w-[264px]",
 			)}>
-			<div className="flex flex-1 flex-col gap-2">
-				{/* Logo and Toggle Button */}
-				<div className="flex items-center justify-between border-b-[#CED0D51A] p-3 h-[80px]">
-					{!isCollapsed ? (
-						<Link href="/" className="flex items-center gap-1">
+			{/* Logo */}
+			<div
+				className={cn(
+					"flex h-[76px] shrink-0 items-center justify-center border-b border-white/10 px-4",
+					!isCollapsed && "lg:justify-start",
+				)}>
+				<Link
+					href="/"
+					aria-label="Fincare CMS home"
+					className="flex min-w-0 items-center gap-3 rounded-xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-white">
+					<Image
+						src="/images/icon.png"
+						alt=""
+						width={40}
+						height={40}
+						className="h-10 w-10 shrink-0 rounded-xl object-cover"
+					/>
+					<span
+						className={cn(
+							labelClass,
+							"text-base font-semibold tracking-tight text-white",
+						)}>
+						Fincare CMS
+					</span>
+				</Link>
+			</div>
+
+			{/* Collapse toggle, sitting on the sidebar edge */}
+			<button
+				type="button"
+				onClick={() => setIsCollapsed((prev) => !prev)}
+				aria-label={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+				aria-expanded={!isCollapsed}
+				className="absolute -right-3.5 top-[62px] hidden h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#126aa1] lg:flex">
+				<IconChevronLeft
+					size={16}
+					className={cn("transition-transform", isCollapsed && "rotate-180")}
+				/>
+			</button>
+
+			{/* Main links */}
+			<nav
+				aria-label="Main"
+				className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 py-5">
+				{sidebarLinks.map((item) =>
+					renderLink({
+						route: item.route,
+						label: item.label,
+						icon: (
 							<Image
-								src="/images/icon.png"
-								alt="profile"
-								className="object-cover w-full h-full sm:w-[40px] sm:h-[40px] rounded-full"
-								width={80}
-								height={80}
+								src={item.imgUrl}
+								alt=""
+								width={20}
+								height={20}
+								className="h-5 w-5 shrink-0 object-contain opacity-80 group-hover:opacity-100 group-aria-[current=page]:opacity-100"
 							/>
-							<h2 className="text-white ">Fincare CMS</h2>
-						</Link>
-					) : (
-						<Link href="/" className="flex items-center justify-center w-full">
-							<Image
-								src="/images/icon.png"
-								alt="profile"
-								className="object-cover w-full h-full lg:w-[40px] lg:h-[42px] rounded-full"
-								width={30}
-								height={30}
-							/>
-						</Link>
+						),
+					}),
+				)}
+			</nav>
+
+			{/* Settings, account and sign out */}
+			<div className="shrink-0 space-y-3 border-t border-white/10 p-3">
+				{renderLink({
+					route: SETTINGS_ROUTE,
+					label: "Settings",
+					icon: <IconSettings size={20} stroke={1.75} className="shrink-0" />,
+				})}
+
+				<div
+					className={cn(
+						"flex flex-col items-center gap-2 rounded-2xl bg-white/[0.06] py-2",
+						!isCollapsed && "lg:flex-row lg:gap-3 lg:p-2.5",
+					)}>
+					{session?.user && (
+						<>
+							<div
+								aria-hidden="true"
+								className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-sm font-semibold uppercase text-slate-900">
+								{email?.charAt(0) || "A"}
+							</div>
+							<div
+								className={cn(
+									"hidden min-w-0 flex-1",
+									!isCollapsed && "lg:block",
+								)}>
+								<p className="truncate text-sm font-medium text-white">
+									{roleLabel}
+								</p>
+								<p className="truncate text-xs text-white/60">{email}</p>
+							</div>
+						</>
 					)}
 					<button
-						onClick={toggleSidebar}
-						className="hidden lg:flex items-center justify-center w-8 h-8 rounded-full hover:bg-[#E9E9EB17]">
-						<Image
-							src="/icons/arrow-right.svg"
-							alt="Toggle sidebar"
-							width={20}
-							height={20}
-							className="w-5 h-5 object-contain"
-						/>
+						type="button"
+						onClick={handleLogout}
+						disabled={isSigningOut}
+						title="Sign out"
+						aria-label="Sign out"
+						className={cn(
+							"flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-white/70 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-white disabled:cursor-not-allowed disabled:opacity-50",
+							!isCollapsed && "lg:ml-auto",
+						)}>
+						{isSigningOut ? (
+							<IconLoader2
+								size={19}
+								className="animate-spin motion-reduce:animate-none"
+							/>
+						) : (
+							<IconLogout size={19} stroke={1.75} />
+						)}
 					</button>
 				</div>
-
-				{/* Sidebar Links */}
-				{sidebarLinks.map((item) => {
-					const isActive =
-						pathname === item.route || pathname.startsWith(`${item.route}/`);
-
-					return (
-						<Link
-							key={item.label}
-							href={item.route}
-							className={cn(
-								"flex items-center justify-center sm:justify-start rounded-[8px] mx-auto sm:mx-4 my-0 border-[1px] border-[#FFFFFF0A] cursor-pointer",
-								{
-									"shadow-inner shadow-[#C3FF9D38] border-[1px] border-[#fff]":
-										isActive,
-									"p-2": !isCollapsed,
-									"p-3": isCollapsed,
-								}
-							)}>
-							<div className="flex gap-2 items-center w-full">
-								<Image
-									src={item.imgUrl}
-									alt={item.label}
-									width={20}
-									height={20}
-									className="w-[20px] h-[20px] object-contain flex"
-								/>
-								{!isCollapsed && (
-									<p
-										className={cn(
-											"text-sm font-normal font-inter text-[#E9E9EB] flex-1 hover:no-underline",
-											{
-												"text-[#E9E9EB]": isActive,
-											}
-										)}>
-										{item.label}
-									</p>
-								)}
-							</div>
-						</Link>
-					);
-				})}
 			</div>
-
-			{/* Settings + User Section */}
-			<div className="flex flex-col gap-1 mb-4">
-				<div className="flex flex-col mx-0 gap-2  py-2">
-					<Link
-						href="/system-settings"
-						className={cn(
-							"flex items-center justify-center sm:justify-start rounded-[8px] mx-auto sm:mx-4 my-0 border-[1px] border-[#FFFFFF0A] cursor-pointer p-2",
-							{
-								"shadow-inner shadow-[#C3FF9D38] border-[1px] border-[#fff]":
-									isSettingsActive,
-							}
-						)}>
-						{!isCollapsed ? (
-							<div className="flex gap-2 items-center justify-start rounded-[8px] my-0">
-								<IconSettings color="#fff" />
-								<p className="text-sm font-normal font-inter  text-white">
-									Settings
-								</p>
-							</div>
-						) : (
-							<IconLogout color="#fff" />
-						)}
-					</Link>
-				</div>
-				<div className="flex flex-col mx-0 gap-2 border-b-[1px] border-[#E2E4E9] py-2">
-					<div
-						onClick={handleLogout}
-						className={cn(
-							"flex items-center justify-center sm:justify-start rounded-[8px] mx-auto sm:mx-4 my-0 border-[1px] border-[#FFFFFF0A] cursor-pointer p-2",
-							{
-								"shadow-inner shadow-[#C3FF9D38] border-[1px] border-[#fff]":
-									isSettingsActive,
-							}
-						)}>
-						{!isCollapsed ? (
-							<div className="flex gap-2 items-center justify-start rounded-[8px] my-0">
-								<IconLogout color="#fff" />
-								<p className="text-sm font-normal font-inter  text-white">
-									Sign Out
-								</p>
-							</div>
-						) : (
-							<IconLogout color="#fff" />
-						)}
-					</div>
-				</div>
-
-				{session?.user && (
-					<div className="md:flex flex-row justify-start gap-2 items-center mx-4 px-2 rounded-lg mt-2">
-						<div className="flex justify-center items-center border-[1px] border-dark-3 rounded-full overflow-hidden">
-							<Image
-								src="/images/icon.png"
-								alt="profile"
-								className="object-cover w-[40px] h-[40px] sm:w-[40px] sm:h-[40px] rounded-full"
-								width={80}
-								height={80}
-							/>
-						</div>
-						{!isCollapsed && (
-							<div className="lg:block">
-								<h3 className="text-white text-sm font-normal font-inter">
-									Fincare Admin
-								</h3>
-								<h3 className="text-xs text-white">{session.user.email}</h3>
-							</div>
-						)}
-					</div>
-				)}
-			</div>
-		</section>
+		</aside>
 	);
 };
 
