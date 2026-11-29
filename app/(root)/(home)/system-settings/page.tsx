@@ -2,36 +2,19 @@
 "use client";
 
 import HeaderBox from "@/components/HeaderBox";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
-	Card,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-	Table,
-	TableBody,
-	TableCell,
-	TableHead,
-	TableHeader,
-	TableRow,
-} from "@/components/ui/table";
-import {
-	AlertCircle,
-	CheckCircle,
-	DollarSign,
-	History,
-	Loader2,
-	Settings,
-} from "lucide-react";
+	IconAlertCircle,
+	IconClock,
+	IconCurrencyDollar,
+	IconHistory,
+	IconLoader2,
+	IconSettings,
+} from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
-import { useEffect, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
+import { toast } from "react-toastify";
+
+/* ---------- Types ---------- */
 
 interface LoanSettings {
 	interestRate: number;
@@ -47,90 +30,191 @@ interface SettingsHistory {
 	updatedAt: string;
 }
 
+/* ---------- Design tokens ---------- */
+
+const CARD = "rounded-2xl border border-slate-200 bg-white";
+
+const buttonBase =
+	"inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-50";
+
+const primaryButton = `${buttonBase} h-11 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
+const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
+
+const inputClass =
+	"h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10";
+
+/* ---------- Formatters ---------- */
+
+const currencyFormatter = new Intl.NumberFormat("en-NG", {
+	style: "currency",
+	currency: "NGN",
+});
+
+const formatCurrency = (amount?: number | null) => {
+	const n = Number(amount);
+	return Number.isFinite(n) ? currencyFormatter.format(n) : "—";
+};
+
+const formatDate = (value?: string) => {
+	if (!value) return "—";
+	const d = new Date(value);
+	if (Number.isNaN(d.getTime())) return "—";
+	return d.toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+};
+
+const toNumber = (value: string, fallback = 0) => {
+	const n = parseFloat(value);
+	return Number.isFinite(n) ? n : fallback;
+};
+
+/* ---------- Small components ---------- */
+
+function ErrorBanner({
+	message,
+	onRetry,
+}: {
+	message: string;
+	onRetry: () => void;
+}) {
+	return (
+		<div
+			role="alert"
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			<IconAlertCircle size={18} aria-hidden="true" />
+			<p className="flex-1">{message}</p>
+			<button type="button" onClick={onRetry} className={secondaryButton}>
+				Try again
+			</button>
+		</div>
+	);
+}
+
+function InfoCard({
+	title,
+	description,
+	icon,
+	children,
+}: {
+	title: string;
+	description?: string;
+	icon?: ReactNode;
+	children: ReactNode;
+}) {
+	return (
+		<section className={`${CARD} p-5`}>
+			<div className="mb-3">
+				<h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+					{icon}
+					{title}
+				</h2>
+				{description && (
+					<p className="mt-0.5 text-sm text-slate-500">{description}</p>
+				)}
+			</div>
+			{children}
+		</section>
+	);
+}
+
+/* ---------- Page ---------- */
+
 export default function AdminSettingsPage() {
 	const { data: session } = useSession();
-	const accessToken = session?.accessToken;
+	const accessToken = (session as { accessToken?: string } | null)?.accessToken;
 
 	const [settings, setSettings] = useState<LoanSettings | null>(null);
 	const [history, setHistory] = useState<SettingsHistory[]>([]);
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
-	const [message, setMessage] = useState<{
-		type: "success" | "error";
-		text: string;
-	} | null>(null);
+	const [loadingHistory, setLoadingHistory] = useState(false);
 
 	const [formData, setFormData] = useState({
 		interestRate: "",
 		processingFeeRate: "",
 	});
 
-	useEffect(() => {
-		fetchSettings();
-	}, []);
+	/* ---------- Fetchers ---------- */
 
 	const fetchSettings = async () => {
+		if (!accessToken) return;
 		try {
 			setLoading(true);
+			setError("");
+
 			const res = await fetch("/api/admin/loans/settings", {
 				method: "GET",
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { Authorization: `Bearer ${accessToken}` },
+				cache: "no-store",
 			});
+
+			if (res.status === 403) {
+				setError("You don't have permission to access this page.");
+				return;
+			}
 
 			const data = await res.json();
 			if (data.status === "success") {
 				setSettings(data.data);
 				setFormData({
-					interestRate: data.data.interestRate.toString(),
-					processingFeeRate: data.data.processingFeeRate.toString(),
+					interestRate: String(data.data.interestRate ?? ""),
+					processingFeeRate: String(data.data.processingFeeRate ?? ""),
 				});
+			} else {
+				throw new Error(data.error || "Failed to load settings");
 			}
-
-			if (res.status === 403) {
-				setError("You don't have permission to access this page.");
-				setLoading(false);
-				return;
-			}
-		} catch (error) {
-			console.error("Error fetching settings:", error);
-			setMessage({ type: "error", text: "Failed to load settings" });
+		} catch (err) {
+			console.error("Error fetching settings:", err);
+			toast.error("Failed to load settings");
+			setError("Couldn't load settings.");
 		} finally {
 			setLoading(false);
 		}
 	};
 
 	const fetchHistory = async () => {
+		if (!accessToken) return;
 		try {
+			setLoadingHistory(true);
 			const res = await fetch("/api/admin/settings/history", {
 				method: "GET",
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { Authorization: `Bearer ${accessToken}` },
+				cache: "no-store",
 			});
-
 			const data = await res.json();
 			if (data.status === "success") {
-				setHistory(data.data.history);
+				setHistory(data.data.history ?? []);
 			}
-		} catch (error) {
-			console.error("Error fetching history:", error);
+		} catch (err) {
+			console.error("Error fetching history:", (err as Error).message);
+			toast.error("Failed to load history");
+		} finally {
+			setLoadingHistory(false);
 		}
 	};
 
-	const saveSettings = async (e: React.FormEvent) => {
-		e.preventDefault();
+	useEffect(() => {
+		if (accessToken) fetchSettings();
+	}, [accessToken]);
 
-		if (!formData.interestRate || parseFloat(formData.interestRate) <= 0) {
-			setMessage({ type: "error", text: "Please enter a valid interest rate" });
+	/* ---------- Save ---------- */
+
+	const saveSettings = async (event: FormEvent) => {
+		event.preventDefault();
+
+		const interestRate = toNumber(formData.interestRate);
+		if (interestRate <= 0) {
+			toast.error("Please enter a valid interest rate.");
 			return;
 		}
 
 		setSaving(true);
-		setMessage(null);
-
 		try {
 			const res = await fetch("/api/admin/loans/settings", {
 				method: "PATCH",
@@ -139,9 +223,9 @@ export default function AdminSettingsPage() {
 					Authorization: `Bearer ${accessToken}`,
 				},
 				body: JSON.stringify({
-					interestRate: parseFloat(formData.interestRate),
+					interestRate,
 					processingFeeRate: formData.processingFeeRate
-						? parseFloat(formData.processingFeeRate)
+						? toNumber(formData.processingFeeRate)
 						: undefined,
 				}),
 			});
@@ -149,314 +233,309 @@ export default function AdminSettingsPage() {
 			const data = await res.json();
 
 			if (data.status === "success") {
-				setMessage({
-					type: "success",
-					text: "Loan settings updated successfully! New loans will use these rates.",
-				});
-				fetchSettings(); // Refresh settings
-				fetchHistory(); // Refresh history
+				toast.success("Loan settings updated. New loans will use these rates.");
+				await fetchSettings();
+				await fetchHistory();
 			} else {
-				setMessage({
-					type: "error",
-					text: data.error || "Failed to update settings",
-				});
+				toast.error(data.error || "Failed to update settings");
 			}
-		} catch (error) {
-			console.error("Error saving settings:", error);
-			setMessage({ type: "error", text: "Failed to update settings" });
+		} catch (err) {
+			console.error("Error saving settings:", (err as Error).message);
+			toast.error("Failed to update settings");
 		} finally {
 			setSaving(false);
 		}
 	};
 
-	const formatDate = (dateString: string) => {
-		return new Date(dateString).toLocaleDateString("en-US", {
-			year: "numeric",
-			month: "short",
-			day: "numeric",
-			hour: "2-digit",
-			minute: "2-digit",
-		});
-	};
+	/* ---------- Impact preview (NaN-safe) ---------- */
 
-	if (loading) {
+	const previewRows = [100000, 500000, 1000000].map((amount) => {
+		const interestPct = toNumber(formData.interestRate);
+		const feePct = toNumber(formData.processingFeeRate);
+		const interest = amount * (interestPct / 100);
+		const fee = amount * (feePct / 100);
+		const total = amount + interest;
+		const monthly = total / 12;
+		return { amount, interest, fee, total, monthly };
+	});
+
+	/* ---------- Loading ---------- */
+
+	if (loading && !settings) {
 		return (
 			<>
-				<HeaderBox title="Loan Settings" />
-				<div className="flex justify-center items-center h-64">
-					<Loader2 className="h-8 w-8 animate-spin" />
+				<HeaderBox title="Loan settings" />
+				<div className="flex h-64 items-center justify-center">
+					<IconLoader2 className="animate-spin text-[#126aa1]" />
+					<span className="sr-only">Loading settings</span>
 				</div>
 			</>
 		);
 	}
 
-	if (error) {
+	if (error && !settings) {
 		return (
-			<div className="container mx-auto px-4 py-8">
-				<div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative">
-					<strong className="font-bold">Error: </strong>
-					<span className="block sm:inline">{error}</span>
+			<>
+				<HeaderBox title="Loan settings" />
+				<div className="p-4 font-inter sm:p-6">
+					<ErrorBanner message={error} onRetry={fetchSettings} />
 				</div>
-			</div>
+			</>
 		);
 	}
 
+	/* ---------- Render ---------- */
+
 	return (
 		<>
-			<HeaderBox title="Loan Settings" />
-			<div className="p-6 space-y-6">
-				{message && (
-					<Alert
-						className={
-							message.type === "success"
-								? "bg-green-50 border-green-200"
-								: "bg-red-50 border-red-200"
-						}>
-						{message.type === "success" ? (
-							<CheckCircle className="h-4 w-4 text-green-600" />
-						) : (
-							<AlertCircle className="h-4 w-4 text-red-600" />
-						)}
-						<AlertDescription
-							className={
-								message.type === "success" ? "text-green-800" : "text-red-800"
-							}>
-							{message.text}
-						</AlertDescription>
-					</Alert>
+			<HeaderBox title="Loan settings" />
+			<div className="space-y-5 p-4 font-inter sm:p-6">
+				{error && settings && (
+					<ErrorBanner
+						message="Couldn't refresh settings. Values may be out of date."
+						onRetry={fetchSettings}
+					/>
 				)}
 
-				<div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-					{/* Current Settings Card */}
-					<Card>
-						<CardHeader>
-							<CardTitle className="flex items-center gap-2">
-								<Settings className="h-5 w-5" />
-								Current Loan Settings
-							</CardTitle>
-							<CardDescription>
-								These rates will be applied to all new loan applications
-							</CardDescription>
-						</CardHeader>
-						<CardContent>
-							{settings ? (
-								<div className="space-y-4">
-									<div className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
-										<span className="font-medium">Interest Rate</span>
-										<Badge variant="secondary" className="text-lg">
-											{settings.interestRate}%
-										</Badge>
-									</div>
-									<div className="flex justify-between items-center p-3 bg-gray-50 rounded-lg">
-										<span className="font-medium">Processing Fee Rate</span>
-										<Badge variant="secondary" className="text-lg">
-											{settings.processingFeeRate}%
-										</Badge>
-									</div>
-									<div className="text-sm text-gray-500 mt-4">
-										Last updated: {formatDate(settings.updatedAt)}
-									</div>
+				<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+					{/* Current settings */}
+					<InfoCard
+						title="Current loan settings"
+						description="These rates apply to all new loan applications"
+						icon={<IconSettings size={18} />}>
+						{settings ? (
+							<dl className="divide-y divide-slate-100">
+								<div className="flex items-center justify-between gap-4 py-3">
+									<dt className="text-sm text-slate-500">Interest rate</dt>
+									<dd className="text-lg font-semibold tabular-nums text-slate-900">
+										{settings.interestRate}%
+									</dd>
 								</div>
-							) : (
-								<p className="text-gray-500">No settings found</p>
-							)}
-						</CardContent>
-					</Card>
+								<div className="flex items-center justify-between gap-4 py-3">
+									<dt className="text-sm text-slate-500">
+										Processing fee rate
+									</dt>
+									<dd className="text-lg font-semibold tabular-nums text-slate-900">
+										{settings.processingFeeRate}%
+									</dd>
+								</div>
+								<div className="flex items-center gap-2 py-3 text-xs text-slate-400">
+									<IconClock size={14} aria-hidden="true" />
+									Last updated {formatDate(settings.updatedAt)}
+								</div>
+							</dl>
+						) : (
+							<p className="text-sm text-slate-500">No settings found.</p>
+						)}
+					</InfoCard>
 
-					{/* Update Settings Card */}
-					<Card>
-						<CardHeader>
-							<CardTitle className="flex items-center gap-2">
-								<DollarSign className="h-5 w-5" />
-								Update Loan Rates
-							</CardTitle>
-							<CardDescription>
-								Change the interest and processing fee rates for new loans
-							</CardDescription>
-						</CardHeader>
-						<CardContent>
-							<form onSubmit={saveSettings} className="space-y-4">
-								<div>
-									<Label htmlFor="interestRate">Interest Rate (%)</Label>
-									<Input
-										id="interestRate"
-										type="number"
-										step="0.1"
-										min="0.1"
-										max="50"
-										value={formData.interestRate}
-										onChange={(e) =>
-											setFormData({ ...formData, interestRate: e.target.value })
-										}
-										placeholder="Enter interest rate"
-										required
-									/>
-									<p className="text-sm text-gray-500 mt-1">
-										Annual interest rate applied to loans
-									</p>
-								</div>
-								<div>
-									<Label htmlFor="processingFeeRate">
-										Processing Fee Rate (%)
-									</Label>
-									<Input
-										id="processingFeeRate"
-										type="number"
-										step="0.1"
-										min="0"
-										max="10"
-										value={formData.processingFeeRate}
-										onChange={(e) =>
-											setFormData({
-												...formData,
-												processingFeeRate: e.target.value,
-											})
-										}
-										placeholder="Enter processing fee rate"
-									/>
-									<p className="text-sm text-gray-500 mt-1">
-										One-time processing fee applied to loan amount
-									</p>
-								</div>
-								<Button
-									type="submit"
-									disabled={saving}
-									className="w-full bg-primary-1 text-white">
-									{saving ? (
-										<>
-											<Loader2 className="h-4 w-4 animate-spin mr-2" />
-											Updating Settings...
-										</>
-									) : (
-										<>
-											<Settings className="h-4 w-4 mr-2" />
-											Update Loan Rates
-										</>
-									)}
-								</Button>
-							</form>
-						</CardContent>
-					</Card>
+					{/* Update form */}
+					<InfoCard
+						title="Update loan rates"
+						description="Change the interest and processing fee rates for new loans"
+						icon={<IconCurrencyDollar size={18} />}>
+						<form onSubmit={saveSettings} className="space-y-4">
+							<div>
+								<label
+									htmlFor="interestRate"
+									className="mb-1.5 block text-sm font-medium text-slate-700">
+									Interest rate (%)
+								</label>
+								<input
+									id="interestRate"
+									type="number"
+									step="0.1"
+									min="0.1"
+									max="50"
+									required
+									value={formData.interestRate}
+									onChange={(e) =>
+										setFormData({
+											...formData,
+											interestRate: e.target.value,
+										})
+									}
+									placeholder="Enter interest rate"
+									className={inputClass}
+								/>
+								<p className="mt-1 text-xs text-slate-400">
+									Annual interest rate applied to loans
+								</p>
+							</div>
+
+							<div>
+								<label
+									htmlFor="processingFeeRate"
+									className="mb-1.5 block text-sm font-medium text-slate-700">
+									Processing fee rate (%)
+								</label>
+								<input
+									id="processingFeeRate"
+									type="number"
+									step="0.1"
+									min="0"
+									max="10"
+									value={formData.processingFeeRate}
+									onChange={(e) =>
+										setFormData({
+											...formData,
+											processingFeeRate: e.target.value,
+										})
+									}
+									placeholder="Enter processing fee rate"
+									className={inputClass}
+								/>
+								<p className="mt-1 text-xs text-slate-400">
+									One-time processing fee applied to loan amount
+								</p>
+							</div>
+
+							<button
+								type="submit"
+								disabled={saving}
+								className={`${primaryButton} w-full`}>
+								{saving ? (
+									<>
+										<IconLoader2 size={16} className="animate-spin" />
+										Updating settings…
+									</>
+								) : (
+									<>
+										<IconSettings size={16} />
+										Update loan rates
+									</>
+								)}
+							</button>
+						</form>
+					</InfoCard>
 				</div>
 
-				{/* Settings Impact Information */}
-				<Card>
-					<CardHeader>
-						<CardTitle>Rate Change Impact</CardTitle>
-						<CardDescription>
-							How these rates affect loan calculations
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<Table>
-							<TableHeader>
-								<TableRow>
-									<TableHead>Loan Amount</TableHead>
-									<TableHead>Duration</TableHead>
-									<TableHead>Interest ({formData.interestRate}%)</TableHead>
-									<TableHead>
-										Processing Fee ({formData.processingFeeRate}%)
-									</TableHead>
-									<TableHead>Total Repayment</TableHead>
-									<TableHead>Monthly Payment</TableHead>
-								</TableRow>
-							</TableHeader>
-							<TableBody>
-								{[100000, 500000, 1000000].map((amount) => (
-									<TableRow key={amount}>
-										<TableCell>₦{amount.toLocaleString()}</TableCell>
-										<TableCell>12 months</TableCell>
-										<TableCell>
-											₦
-											{(
-												amount *
-												(parseFloat(formData.interestRate) / 100)
-											).toLocaleString()}
-										</TableCell>
-										<TableCell>
-											₦
-											{(
-												amount *
-												(parseFloat(formData.processingFeeRate) / 100)
-											).toLocaleString()}
-										</TableCell>
-										<TableCell className="font-semibold">
-											₦
-											{(
-												amount +
-												amount * (parseFloat(formData.interestRate) / 100)
-											).toLocaleString()}
-										</TableCell>
-										<TableCell>
-											₦
-											{(
-												(amount +
-													amount * (parseFloat(formData.interestRate) / 100)) /
-												12
-											).toLocaleString()}
-										</TableCell>
-									</TableRow>
-								))}
-							</TableBody>
-						</Table>
-					</CardContent>
-				</Card>
-
-				{/* Settings History */}
-				<Card>
-					<CardHeader>
-						<CardTitle className="flex items-center gap-2">
-							<History className="h-5 w-5" />
-							Settings Change History
-						</CardTitle>
-						<CardDescription>
-							Track changes to loan rates over time
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<Button onClick={fetchHistory} variant="outline" className="mb-4">
-							<History className="h-4 w-4 mr-2" />
-							Load History
-						</Button>
-
-						{history.length === 0 ? (
-							<p className="text-gray-500 text-center py-8">
-								No history available
-							</p>
-						) : (
-							<Table>
-								<TableHeader>
-									<TableRow>
-										<TableHead>Date Changed</TableHead>
-										<TableHead>Interest Rate</TableHead>
-										<TableHead>Processing Fee</TableHead>
-										<TableHead>Changed By</TableHead>
-									</TableRow>
-								</TableHeader>
-								<TableBody>
-									{history.map((record) => (
-										<TableRow key={record._id}>
-											<TableCell>{formatDate(record.updatedAt)}</TableCell>
-											<TableCell>
-												<Badge variant="outline">
-													{record.previousSettings.interestRate}%
-												</Badge>
-											</TableCell>
-											<TableCell>
-												<Badge variant="outline">
-													{record.previousSettings.processingFeeRate}%
-												</Badge>
-											</TableCell>
-											<TableCell className="text-sm text-gray-500">
-												Admin
-											</TableCell>
-										</TableRow>
+				{/* Impact */}
+				<InfoCard
+					title="Rate change impact"
+					description="How these rates affect loan calculations">
+					<div className="overflow-hidden rounded-xl border border-slate-200">
+						<table className="w-full text-sm">
+							<thead className="bg-slate-50 text-xs text-slate-500">
+								<tr>
+									{[
+										"Loan amount",
+										"Duration",
+										`Interest (${formData.interestRate || "0"}%)`,
+										`Processing fee (${formData.processingFeeRate || "0"}%)`,
+										"Total repayment",
+										"Monthly payment",
+									].map((h) => (
+										<th
+											key={h}
+											scope="col"
+											className="whitespace-nowrap px-4 py-3 text-left font-medium">
+											{h}
+										</th>
 									))}
-								</TableBody>
-							</Table>
-						)}
-					</CardContent>
-				</Card>
+								</tr>
+							</thead>
+							<tbody className="divide-y divide-slate-100">
+								{previewRows.map((row) => (
+									<tr key={row.amount} className="hover:bg-slate-50">
+										<td className="px-4 py-3 tabular-nums text-slate-700">
+											{formatCurrency(row.amount)}
+										</td>
+										<td className="px-4 py-3 text-slate-500">12 months</td>
+										<td className="px-4 py-3 tabular-nums text-slate-700">
+											{formatCurrency(row.interest)}
+										</td>
+										<td className="px-4 py-3 tabular-nums text-slate-700">
+											{formatCurrency(row.fee)}
+										</td>
+										<td className="px-4 py-3 font-semibold tabular-nums text-slate-900">
+											{formatCurrency(row.total)}
+										</td>
+										<td className="px-4 py-3 tabular-nums text-slate-700">
+											{formatCurrency(row.monthly)}
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
+				</InfoCard>
+
+				{/* History */}
+				<InfoCard
+					title="Settings change history"
+					description="Track changes to loan rates over time"
+					icon={<IconHistory size={18} />}>
+					<div className="mb-3">
+						<button
+							type="button"
+							onClick={fetchHistory}
+							disabled={loadingHistory}
+							className={secondaryButton}>
+							<IconHistory
+								size={16}
+								aria-hidden="true"
+								className={loadingHistory ? "animate-spin" : ""}
+							/>
+							{loadingHistory ? "Loading history…" : "Load history"}
+						</button>
+					</div>
+
+					{history.length === 0 ? (
+						<div className="rounded-xl border border-slate-200 p-8 text-center">
+							<p className="text-sm font-medium text-slate-900">
+								No history yet
+							</p>
+							<p className="mt-1 text-sm text-slate-500">
+								Past rate changes will appear here.
+							</p>
+						</div>
+					) : (
+						<div className="overflow-hidden rounded-xl border border-slate-200">
+							<table className="w-full text-sm">
+								<thead className="bg-slate-50 text-xs text-slate-500">
+									<tr>
+										{[
+											"Date changed",
+											"Interest rate",
+											"Processing fee",
+											"Changed by",
+										].map((h) => (
+											<th
+												key={h}
+												scope="col"
+												className="whitespace-nowrap px-4 py-3 text-left font-medium">
+												{h}
+											</th>
+										))}
+									</tr>
+								</thead>
+								<tbody className="divide-y divide-slate-100">
+									{history.map((record) => (
+										<tr key={record._id} className="hover:bg-slate-50">
+											<td className="whitespace-nowrap px-4 py-3 text-slate-600">
+												{formatDate(record.updatedAt)}
+											</td>
+											<td className="px-4 py-3 tabular-nums text-slate-700">
+												<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+													{record.previousSettings?.interestRate ?? "—"}%
+												</span>
+											</td>
+											<td className="px-4 py-3 tabular-nums text-slate-700">
+												<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+													{record.previousSettings?.processingFeeRate ?? "—"}%
+												</span>
+											</td>
+											<td className="px-4 py-3 text-xs text-slate-500">
+												Admin
+											</td>
+										</tr>
+									))}
+								</tbody>
+							</table>
+						</div>
+					)}
+				</InfoCard>
 			</div>
 		</>
 	);

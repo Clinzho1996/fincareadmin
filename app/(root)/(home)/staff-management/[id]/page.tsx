@@ -101,7 +101,7 @@ function StaffDetails() {
 						Accept: "application/json",
 						Authorization: `Bearer ${accessToken}`,
 					},
-				}
+				},
 			);
 
 			console.log("User Data:", response.data);
@@ -141,7 +141,7 @@ function StaffDetails() {
 						redirect: "follow",
 						Authorization: `Bearer ${accessToken}`,
 					},
-				}
+				},
 			);
 
 			console.log("User Data:", response.data);
@@ -151,7 +151,7 @@ function StaffDetails() {
 			if (axios.isAxiosError(error)) {
 				console.log(
 					"Error fetching post:",
-					error.response?.data || error.message
+					error.response?.data || error.message,
 				);
 			} else {
 				console.log("Unexpected error:", error);
@@ -179,7 +179,7 @@ function StaffDetails() {
 						Accept: "application/json",
 						Authorization: `Bearer ${accessToken}`,
 					},
-				}
+				},
 			);
 
 			if (response.status === 200) {
