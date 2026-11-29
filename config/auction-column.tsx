@@ -1,3 +1,4 @@
+// app/admin/auctions/page.jsx
 "use client";
 
 import { ColumnDef } from "@tanstack/react-table";
@@ -28,7 +29,6 @@ import { useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { AuctionDataTable } from "./auction-table";
 
-// This type is used to define the shape of our data.
 export type Auction = {
 	_id: string;
 	title: string;
@@ -50,6 +50,13 @@ declare module "next-auth" {
 		accessToken?: string;
 	}
 }
+
+const STATUS_STYLES: Record<string, string> = {
+	active: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	completed: "bg-sky-50 text-sky-700 ring-sky-600/20",
+	cancelled: "bg-red-50 text-red-700 ring-red-600/20",
+	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
+};
 
 const AuctionTable = () => {
 	const { data: session } = useSession();
@@ -134,7 +141,6 @@ const AuctionTable = () => {
 		return new Intl.DateTimeFormat("en-US", options).format(parsedDate);
 	};
 
-	// Filter auctions based on status
 	const filteredAuctions =
 		statusFilter === "all"
 			? tableData
@@ -165,11 +171,11 @@ const AuctionTable = () => {
 		},
 		{
 			accessorKey: "auctionName",
-			header: "Auction Name",
+			header: "Auction name",
 			cell: ({ row }) => {
 				const auction = row.original;
 				return (
-					<span className="text-xs text-black t-data">
+					<span className="text-sm font-medium text-slate-900">
 						{auction.auctionName || auction.title}
 					</span>
 				);
@@ -182,7 +188,7 @@ const AuctionTable = () => {
 				const investment = row.original.investmentName;
 				const auction = row.original;
 				return (
-					<span className="text-xs text-primary-6 capitalize">
+					<span className="text-sm capitalize text-slate-700">
 						{investment} {auction.description && `- ${auction.description}`}
 					</span>
 				);
@@ -190,11 +196,11 @@ const AuctionTable = () => {
 		},
 		{
 			accessorKey: "reservePrice",
-			header: "Reserve Price",
+			header: "Reserve price",
 			cell: ({ row }) => {
 				const price = row.original.reservePrice || 0;
 				return (
-					<span className="text-xs text-primary-6">
+					<span className="text-sm tabular-nums text-slate-700">
 						{formatCurrency(price)}
 					</span>
 				);
@@ -202,11 +208,13 @@ const AuctionTable = () => {
 		},
 		{
 			accessorKey: "currentBid",
-			header: "Current Bid",
+			header: "Current bid",
 			cell: ({ row }) => {
 				const bid = row.original.currentBid || 0;
 				return (
-					<span className="text-xs text-primary-6">{formatCurrency(bid)}</span>
+					<span className="text-sm font-semibold tabular-nums text-slate-900">
+						{formatCurrency(bid)}
+					</span>
 				);
 			},
 		},
@@ -215,26 +223,34 @@ const AuctionTable = () => {
 			header: "Bids",
 			cell: ({ row }) => {
 				const bids = row.original.bidsCount || 0;
-				return <span className="text-xs text-primary-6">{bids}</span>;
+				return (
+					<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-700">
+						{bids}
+					</span>
+				);
 			},
 		},
 		{
 			accessorKey: "startDate",
-			header: "Start Date",
+			header: "Start date",
 			cell: ({ row }) => {
 				const date = row.original.startDate;
 				return (
-					<span className="text-xs text-primary-6">{formatDate(date)}</span>
+					<span className="whitespace-nowrap text-xs text-slate-500">
+						{formatDate(date)}
+					</span>
 				);
 			},
 		},
 		{
 			accessorKey: "endDate",
-			header: "End Date",
+			header: "End date",
 			cell: ({ row }) => {
 				const date = row.original.endDate;
 				return (
-					<span className="text-xs text-primary-6">{formatDate(date)}</span>
+					<span className="whitespace-nowrap text-xs text-slate-500">
+						{formatDate(date)}
+					</span>
 				);
 			},
 		},
@@ -243,19 +259,16 @@ const AuctionTable = () => {
 			header: "Status",
 			cell: ({ row }) => {
 				const status = row.getValue<string>("status");
-
-				const statusColors: Record<string, string> = {
-					active: "status green",
-					completed: "status blue",
-					cancelled: "status red",
-					pending: "status yellow",
-				};
-
 				return (
 					<span
-						className={`px-2 py-1 rounded-full text-xs font-medium ${
-							statusColors[status] || "bg-gray-100 text-gray-600"
+						className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ring-inset ${
+							STATUS_STYLES[status] ||
+							"bg-slate-100 text-slate-600 ring-slate-500/20"
 						}`}>
+						<span
+							aria-hidden="true"
+							className="h-1.5 w-1.5 rounded-full bg-current"
+						/>
 						{status}
 					</span>
 				);
@@ -272,25 +285,25 @@ const AuctionTable = () => {
 						<DropdownMenuTrigger asChild>
 							<Button
 								variant="ghost"
-								className="h-8 w-8 p-2 bg-white border-[1px] border-[#E8E8E8]">
+								className="h-9 w-9 rounded-lg border border-slate-200 bg-white p-0 text-slate-600 hover:bg-slate-50">
 								<span className="sr-only">Open menu</span>
 								<MoreHorizontal className="h-4 w-4" />
 							</Button>
 						</DropdownMenuTrigger>
-						<DropdownMenuContent align="end" className="bg-white">
+						<DropdownMenuContent
+							align="end"
+							className="w-52 rounded-xl border-slate-200 bg-white p-1.5 shadow-lg">
 							<Link href={`/auctions/${auction._id}`}>
-								<DropdownMenuItem className="action cursor-pointer hover:bg-secondary-3">
-									<IconEye />
-									<p className="text-xs font-inter">View Auction</p>
+								<DropdownMenuItem className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-700 focus:bg-slate-100">
+									<IconEye size={17} />
+									<p className="text-sm font-inter">View auction</p>
 								</DropdownMenuItem>
 							</Link>
 							<DropdownMenuItem
-								className="action cursor-pointer hover:bg-red-500"
+								className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-red-600 focus:bg-red-50 focus:text-red-700"
 								onClick={() => openDeleteModal(row)}>
-								<IconTrash color="#F43F5E" />
-								<p className="text-[#F43F5E] delete text-xs font-inter">
-									Delete Auction
-								</p>
+								<IconTrash size={17} />
+								<p className="text-sm font-inter">Delete auction</p>
 							</DropdownMenuItem>
 						</DropdownMenuContent>
 					</DropdownMenu>
@@ -301,15 +314,26 @@ const AuctionTable = () => {
 
 	return (
 		<>
-			{/* Status Filter */}
-			<div className="flex justify-end mt-3 items-center mb-4">
-				<div className="flex items-center gap-2">
-					<span className="text-sm">Filter by status:</span>
+			{/* Toolbar */}
+			<div className="mb-4 mt-3 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+				<div>
+					{/* <h2 className="text-base font-semibold text-slate-900">
+						Auction management
+					</h2> */}
+					<p className="mt-0.5 text-sm text-slate-500">
+						Manage auctions, bids, and status
+					</p>
+				</div>
+
+				<div className="flex flex-wrap items-center gap-2">
+					<span className="text-sm text-slate-600">Filter by status:</span>
 					<Select value={statusFilter} onValueChange={setStatusFilter}>
-						<SelectTrigger className="w-32">
+						<SelectTrigger
+							aria-label="Filter by status"
+							className="h-11 w-40 rounded-xl border-slate-200 text-sm">
 							<SelectValue placeholder="All statuses" />
 						</SelectTrigger>
-						<SelectContent>
+						<SelectContent className="bg-white">
 							<SelectItem value="all">All</SelectItem>
 							<SelectItem value="active">Active</SelectItem>
 							<SelectItem value="completed">Completed</SelectItem>
@@ -328,25 +352,29 @@ const AuctionTable = () => {
 
 			{isDeleteModalOpen && (
 				<Modal onClose={closeDeleteModal} isOpen={isDeleteModalOpen}>
-					<p>
-						Are you sure you want to delete the auction "
-						{selectedRow?.auctionName}"?
-					</p>
-					<p className="text-sm text-primary-6">This action cannot be undone</p>
-					<div className="flex flex-row justify-end items-center gap-3 font-inter mt-4">
-						<Button
-							className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-							onClick={closeDeleteModal}>
-							Cancel
-						</Button>
-						<Button
-							className="bg-[#F04F4A] text-white font-inter text-xs modal-delete"
-							onClick={async () => {
-								await deleteAuction(selectedRow._id);
-								closeDeleteModal();
-							}}>
-							Yes, Delete
-						</Button>
+					<div className="font-inter">
+						<p className="text-sm text-slate-700">
+							Are you sure you want to delete the auction "
+							{selectedRow?.auctionName}"?
+						</p>
+						<p className="mt-1 text-sm text-slate-500">
+							This action cannot be undone.
+						</p>
+						<div className="mt-5 flex flex-row items-center justify-end gap-3 border-t border-slate-200 pt-4">
+							<Button
+								className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+								onClick={closeDeleteModal}>
+								Cancel
+							</Button>
+							<Button
+								className="h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
+								onClick={async () => {
+									await deleteAuction(selectedRow._id);
+									closeDeleteModal();
+								}}>
+								Yes, delete
+							</Button>
+						</div>
 					</div>
 				</Modal>
 			)}

@@ -262,11 +262,8 @@ const CustomerTable = () => {
 
 		try {
 			setLoadError(false);
-			const response = await fetch("/api/admin/customers", {
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
-				// Prevent caching
+			const response = await fetch("/api/admin/customers?page=1&limit=1000", {
+				headers: { Authorization: `Bearer ${accessToken}` },
 				cache: "no-store",
 			});
 

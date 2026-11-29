@@ -3,45 +3,24 @@
 
 import HeaderBox from "@/components/HeaderBox";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
-	Card,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@/components/ui/select";
-import {
-	Table,
-	TableBody,
-	TableCell,
-	TableHead,
-	TableHeader,
-	TableRow,
-} from "@/components/ui/table";
-import {
-	Award,
-	BarChart3,
-	Calendar,
-	DollarSign,
-	Filter,
-	Loader2,
-	RefreshCw,
-	Target,
-	TrendingUp,
-	Users,
-} from "lucide-react";
+	IconAlertCircle,
+	IconAward,
+	IconCalendar,
+	IconChartBar,
+	IconCurrencyDollar,
+	IconLoader2,
+	IconRefresh,
+	IconSearch,
+	IconTarget,
+	IconTrendingUp,
+	IconUsers,
+	IconX,
+} from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+
+/* ---------- Types ---------- */
 
 interface TopSaver {
 	_id: string;
@@ -71,14 +50,99 @@ interface Statistics {
 	uniqueSaversCount: number;
 }
 
+/* ---------- Design tokens ---------- */
+
+const CARD = "rounded-2xl border border-slate-200 bg-white";
+
+const inputClass =
+	"h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10";
+
+const buttonBase =
+	"inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-50";
+
+const primaryButton = `${buttonBase} h-11 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
+const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
+
+const STATUS_STYLES: Record<string, string> = {
+	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
+	suspended: "bg-red-50 text-red-700 ring-red-600/20",
+	bronze: "bg-amber-50 text-amber-800 ring-amber-600/20",
+	silver: "bg-slate-100 text-slate-600 ring-slate-500/20",
+	gold: "bg-yellow-50 text-yellow-800 ring-yellow-600/20",
+	platinum: "bg-sky-50 text-sky-700 ring-sky-600/20",
+};
+
+function StatusBadge({ status = "none" }: { status?: string }) {
+	return (
+		<span
+			className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ring-inset ${
+				STATUS_STYLES[status?.toLowerCase()] ||
+				"bg-slate-100 text-slate-600 ring-slate-500/20"
+			}`}>
+			<span
+				aria-hidden="true"
+				className="h-1.5 w-1.5 rounded-full bg-current"
+			/>
+			{status}
+		</span>
+	);
+}
+
+function ErrorBanner({
+	message,
+	onRetry,
+}: {
+	message: string;
+	onRetry: () => void;
+}) {
+	return (
+		<div
+			role="alert"
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			<IconAlertCircle size={18} aria-hidden="true" />
+			<p className="flex-1">{message}</p>
+			<button type="button" onClick={onRetry} className={secondaryButton}>
+				Try again
+			</button>
+		</div>
+	);
+}
+
+/* ---------- Formatters ---------- */
+
+const currencyFormatter = new Intl.NumberFormat("en-NG", {
+	style: "currency",
+	currency: "NGN",
+});
+
+const formatCurrency = (amount?: number | null) => {
+	const n = Number(amount);
+	return Number.isFinite(n) ? currencyFormatter.format(n) : "—";
+};
+
+const formatDate = (value?: string) => {
+	if (!value) return "—";
+	const d = new Date(value);
+	if (Number.isNaN(d.getTime())) return "—";
+	return d.toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+	});
+};
+
+/* ---------- Page ---------- */
+
 export default function ExtraSavingsAnalyticsPage() {
 	const { data: session } = useSession();
-	const accessToken = session?.accessToken;
+	const accessToken = (session as { accessToken?: string } | null)?.accessToken;
 
 	const [topSavers, setTopSavers] = useState<TopSaver[]>([]);
 	const [statistics, setStatistics] = useState<Statistics | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [refreshing, setRefreshing] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 	const [filters, setFilters] = useState({
 		period: "month",
 		limit: 20,
@@ -86,13 +150,13 @@ export default function ExtraSavingsAnalyticsPage() {
 	});
 	const [searchTerm, setSearchTerm] = useState("");
 
-	useEffect(() => {
-		fetchTopSavers();
-	}, [filters]);
-
 	const fetchTopSavers = async () => {
+		if (!accessToken) return;
+
 		try {
 			setLoading(true);
+			setError(null);
+
 			const queryParams = new URLSearchParams({
 				period: filters.period,
 				limit: filters.limit.toString(),
@@ -103,46 +167,24 @@ export default function ExtraSavingsAnalyticsPage() {
 				`/api/admin/analytics/top-savers?${queryParams}`,
 				{
 					method: "GET",
-					headers: {
-						Authorization: `Bearer ${accessToken}`,
-					},
-				}
+					headers: { Authorization: `Bearer ${accessToken}` },
+					cache: "no-store",
+				},
 			);
 
-			if (!res.ok) {
-				throw new Error(`HTTP error! status: ${res.status}`);
-			}
+			if (!res.ok) throw new Error(`Request failed (${res.status})`);
 
 			const data = await res.json();
-			console.log("Full API response:", data);
 
 			if (data.status === "success") {
-				const savers = data.data?.topSavers || [];
-				const stats = data.data?.statistics || null;
-
-				console.log("Number of savers returned:", savers.length);
-				console.log("Savers data:", savers);
-
-				// Check which savers have userDetails
-				savers.forEach((saver: TopSaver, index: number) => {
-					console.log(
-						`Saver ${index + 1} has userDetails:`,
-						!!saver.userDetails
-					);
-					if (saver.userDetails) {
-						console.log(`Saver ${index + 1} userDetails:`, saver.userDetails);
-					}
-				});
-
-				setTopSavers(savers);
-				setStatistics(stats);
+				setTopSavers(data.data?.topSavers || []);
+				setStatistics(data.data?.statistics || null);
 			} else {
-				console.error("API returned error status:", data);
-				setTopSavers([]);
-				setStatistics(null);
+				throw new Error(data.error || "Invalid response");
 			}
-		} catch (error) {
-			console.error("Error fetching top savers:", error);
+		} catch (err) {
+			console.error("Error fetching top savers:", (err as Error).message);
+			setError("Couldn't load savings analytics.");
 			setTopSavers([]);
 			setStatistics(null);
 		} finally {
@@ -150,6 +192,10 @@ export default function ExtraSavingsAnalyticsPage() {
 			setRefreshing(false);
 		}
 	};
+
+	useEffect(() => {
+		if (accessToken) fetchTopSavers();
+	}, [accessToken, filters]);
 
 	const handleRefresh = () => {
 		setRefreshing(true);
@@ -164,394 +210,412 @@ export default function ExtraSavingsAnalyticsPage() {
 		setFilters((prev) => ({ ...prev, limit, page: 1 }));
 	};
 
-	const formatCurrency = (amount: number) => {
-		return new Intl.NumberFormat("en-NG", {
-			style: "currency",
-			currency: "NGN",
-		}).format(amount);
-	};
+	/* ---------- Filtering ---------- */
 
-	const formatDate = (dateString: string) => {
-		return new Date(dateString).toLocaleDateString("en-US", {
-			year: "numeric",
-			month: "short",
-			day: "numeric",
+	const displaySavers = useMemo(() => {
+		const trimmed = searchTerm.trim();
+		if (!trimmed) return topSavers.filter((s) => s.totalSavingsAmount > 0);
+
+		const q = trimmed.toLowerCase();
+		return topSavers.filter((saver) => {
+			if (!saver.userDetails) return false;
+			const u = saver.userDetails;
+			return (
+				u.firstName?.toLowerCase().includes(q) ||
+				u.lastName?.toLowerCase().includes(q) ||
+				u.email?.toLowerCase().includes(q) ||
+				u.phone?.includes(trimmed)
+			);
 		});
-	};
+	}, [topSavers, searchTerm]);
 
-	const getMembershipBadge = (level: string) => {
-		const variants: Record<string, string> = {
-			bronze: "bg-amber-100 text-amber-800",
-			silver: "bg-gray-100 text-gray-800",
-			gold: "bg-yellow-100 text-yellow-800",
-			platinum: "bg-blue-100 text-blue-800",
-			approved: "bg-green-100 text-green-800",
-			pending: "bg-yellow-100 text-yellow-800",
-			suspended: "bg-red-100 text-red-800",
-		};
+	/* ---------- Loading / error ---------- */
 
-		return variants[level?.toLowerCase()] || "bg-gray-100 text-gray-800";
-	};
-
-	// FIXED: Filter savers - include those without userDetails if search is empty
-	const filteredSavers = topSavers.filter((saver) => {
-		// If no search term, include all savers (even those without userDetails)
-		if (!searchTerm.trim()) {
-			return saver.totalSavingsAmount > 0;
-		}
-
-		// If search term exists but saver has no userDetails, exclude them
-		if (!saver.userDetails) {
-			return false;
-		}
-
-		// If search term exists and saver has userDetails, apply search filter
-		const searchLower = searchTerm.toLowerCase();
-		return (
-			saver.userDetails.firstName?.toLowerCase().includes(searchLower) ||
-			saver.userDetails.lastName?.toLowerCase().includes(searchLower) ||
-			saver.userDetails.email?.toLowerCase().includes(searchLower) ||
-			saver.userDetails.phone?.includes(searchTerm)
-		);
-	});
-
-	// Always display all filtered savers
-	const displaySavers = filteredSavers;
-
-	if (loading) {
+	if (loading && topSavers.length === 0) {
 		return (
 			<>
-				<HeaderBox title="Extra Savings Analytics" />
-				<div className="flex justify-center items-center h-64">
-					<Loader2 className="h-8 w-8 animate-spin" />
+				<HeaderBox title="Extra savings analytics" />
+				<div className="flex h-64 items-center justify-center">
+					<IconLoader2 className="animate-spin text-[#126aa1]" />
+					<span className="sr-only">Loading analytics</span>
 				</div>
 			</>
 		);
 	}
 
+	/* ---------- Render ---------- */
+
 	return (
 		<>
-			<HeaderBox title="Extra Savings Analytics" />
+			<HeaderBox title="Extra savings analytics" />
+			<div className="space-y-5 p-4 font-inter sm:p-6">
+				{error && <ErrorBanner message={error} onRetry={fetchTopSavers} />}
 
-			<div className="p-6 space-y-6">
-				{/* Filters Card */}
-				<Card>
-					<CardHeader>
-						<CardTitle className="flex items-center gap-2">
-							<Filter className="h-5 w-5" />
-							Filters & Controls
-						</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-							<div>
-								<Label htmlFor="period">Time Period</Label>
-								<Select
-									value={filters.period}
-									onValueChange={handlePeriodChange}>
-									<SelectTrigger>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent className="bg-white">
-										<SelectItem value="day">Today</SelectItem>
-										<SelectItem value="week">This Week</SelectItem>
-										<SelectItem value="month">This Month</SelectItem>
-										<SelectItem value="year">This Year</SelectItem>
-										<SelectItem value="all">All Time</SelectItem>
-									</SelectContent>
-								</Select>
-							</div>
-							<div>
-								<Label htmlFor="limit">Results Limit</Label>
-								<Select
-									value={filters.limit.toString()}
-									onValueChange={(value) => handleLimitChange(parseInt(value))}>
-									<SelectTrigger>
-										<SelectValue />
-									</SelectTrigger>
-									<SelectContent className="bg-white">
-										<SelectItem value="10">Top 10</SelectItem>
-										<SelectItem value="20">Top 20</SelectItem>
-										<SelectItem value="50">Top 50</SelectItem>
-										<SelectItem value="100">Top 100</SelectItem>
-									</SelectContent>
-								</Select>
-							</div>
-							<div>
-								<Label htmlFor="search">Search Savers</Label>
-								<Input
-									placeholder="Search by name, email, phone..."
+				{/* Filters toolbar */}
+				<div className={CARD}>
+					<div className="flex flex-col gap-3 border-b border-slate-200 p-4">
+						<div>
+							<h2 className="text-base font-semibold text-slate-900">
+								Filters
+							</h2>
+							<p className="mt-0.5 text-sm text-slate-500">
+								Adjust the analysis window and result set
+							</p>
+						</div>
+
+						<div className="flex w-full items-center gap-2 lg:ml-auto">
+							<select
+								aria-label="Time period"
+								className={inputClass}
+								value={filters.period}
+								onChange={(e) => handlePeriodChange(e.target.value)}>
+								<option value="day">Today</option>
+								<option value="week">This week</option>
+								<option value="month">This month</option>
+								<option value="year">This year</option>
+								<option value="all">All time</option>
+							</select>
+
+							<select
+								aria-label="Results limit"
+								className={inputClass}
+								value={filters.limit.toString()}
+								onChange={(e) => handleLimitChange(parseInt(e.target.value))}>
+								<option value="10">Top 10</option>
+								<option value="20">Top 20</option>
+								<option value="50">Top 50</option>
+								<option value="100">Top 100</option>
+							</select>
+
+							<div className="flex h-11 w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10 sm:w-64">
+								<IconSearch
+									size={18}
+									aria-hidden="true"
+									className="shrink-0 text-slate-400"
+								/>
+								<input
+									type="text"
+									inputMode="search"
+									aria-label="Search savers"
+									placeholder="Search name, email or phone"
 									value={searchTerm}
 									onChange={(e) => setSearchTerm(e.target.value)}
+									className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 								/>
+								{searchTerm && (
+									<button
+										type="button"
+										aria-label="Clear search"
+										onClick={() => setSearchTerm("")}
+										className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700">
+										<IconX size={15} />
+									</button>
+								)}
 							</div>
-							<div className="flex items-end">
-								<Button
-									onClick={handleRefresh}
-									disabled={refreshing}
-									className="w-full bg-primary-1 text-white">
-									{refreshing ? (
-										<Loader2 className="h-4 w-4 animate-spin" />
-									) : (
-										<RefreshCw className="h-4 w-4" />
-									)}
-									Refresh Data
-								</Button>
-							</div>
+
+							<button
+								onClick={handleRefresh}
+								disabled={refreshing}
+								className={primaryButton}>
+								<IconRefresh
+									size={16}
+									aria-hidden="true"
+									className={refreshing ? "animate-spin" : ""}
+								/>
+								Refresh
+							</button>
 						</div>
-					</CardContent>
-				</Card>
+					</div>
+				</div>
 
-				{/* Statistics Cards */}
+				{/* Statistics tiles */}
 				{statistics && (
-					<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-						<Card>
-							<CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-								<CardTitle className="text-sm font-medium">
-									Total Savings Volume
-								</CardTitle>
-								<DollarSign className="h-4 w-4 text-muted-foreground" />
-							</CardHeader>
-							<CardContent>
-								<div className="text-2xl font-bold">
-									{formatCurrency(statistics.totalSavingsVolume)}
+					<div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+						{[
+							{
+								label: "Total savings volume",
+								value: formatCurrency(statistics.totalSavingsVolume),
+								hint: `Across ${statistics.totalTransactions} transactions`,
+								icon: <IconCurrencyDollar size={18} />,
+							},
+							{
+								label: "Active savers",
+								value: statistics.uniqueSaversCount,
+								hint: "Unique members saving",
+								icon: <IconUsers size={18} />,
+							},
+							{
+								label: "Average savings",
+								value: formatCurrency(statistics.averageSavings),
+								hint: "Per transaction",
+								icon: <IconChartBar size={18} />,
+							},
+							{
+								label: "Period",
+								value: <span className="capitalize">{filters.period}</span>,
+								hint: "Analysis window",
+								icon: <IconCalendar size={18} />,
+							},
+						].map(({ label, value, hint, icon }) => (
+							<div key={label} className={`${CARD} p-5`}>
+								<div className="flex items-start justify-between">
+									<div>
+										<dt className="text-sm text-slate-500">{label}</dt>
+										<dd className="mt-1 break-words text-2xl font-semibold tracking-tight tabular-nums text-slate-900">
+											{value}
+										</dd>
+									</div>
+									<span
+										aria-hidden="true"
+										className="rounded-lg bg-slate-100 p-2 text-slate-500">
+										{icon}
+									</span>
 								</div>
-								<p className="text-xs text-muted-foreground">
-									across {statistics.totalTransactions} transactions
-								</p>
-							</CardContent>
-						</Card>
-
-						<Card>
-							<CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-								<CardTitle className="text-sm font-medium">
-									Active Savers
-								</CardTitle>
-								<Users className="h-4 w-4 text-muted-foreground" />
-							</CardHeader>
-							<CardContent>
-								<div className="text-2xl font-bold">
-									{statistics.uniqueSaversCount}
-								</div>
-								<p className="text-xs text-muted-foreground">
-									unique members saving
-								</p>
-							</CardContent>
-						</Card>
-
-						<Card>
-							<CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-								<CardTitle className="text-sm font-medium">
-									Average Savings
-								</CardTitle>
-								<BarChart3 className="h-4 w-4 text-muted-foreground" />
-							</CardHeader>
-							<CardContent>
-								<div className="text-2xl font-bold">
-									{formatCurrency(statistics.averageSavings)}
-								</div>
-								<p className="text-xs text-muted-foreground">per transaction</p>
-							</CardContent>
-						</Card>
-
-						<Card>
-							<CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-								<CardTitle className="text-sm font-medium">Period</CardTitle>
-								<Calendar className="h-4 w-4 text-muted-foreground" />
-							</CardHeader>
-							<CardContent>
-								<div className="text-2xl font-bold capitalize">
-									{filters.period}
-								</div>
-								<p className="text-xs text-muted-foreground">analysis period</p>
-							</CardContent>
-						</Card>
+								<p className="mt-1 text-xs text-slate-400">{hint}</p>
+							</div>
+						))}
 					</div>
 				)}
 
-				{/* Top Savers Table */}
-				<Card>
-					<CardHeader>
-						<CardTitle className="flex items-center justify-between">
-							<div className="flex items-center gap-2">
-								<Award className="h-5 w-5" />
-								Top Savers Ranking
-							</div>
-							<Badge variant="secondary">
-								{displaySavers.length}{" "}
-								{displaySavers.length === 1 ? "Saver" : "Savers"}
-							</Badge>
-						</CardTitle>
-						<CardDescription>
-							Members ranked by their savings activity during the selected
-							period
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
+				{/* Top savers table */}
+				<div className={CARD}>
+					<div className="flex flex-col gap-2 border-b border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
+						<div>
+							<h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+								<IconAward size={18} />
+								Top savers ranking
+							</h2>
+							<p className="mt-0.5 text-sm text-slate-500">
+								Members ranked by savings activity in the selected period
+							</p>
+						</div>
+						<Badge
+							variant="secondary"
+							className="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
+							{displaySavers.length}{" "}
+							{displaySavers.length === 1 ? "saver" : "savers"}
+						</Badge>
+					</div>
+
+					<div className="overflow-x-auto p-4">
 						{displaySavers.length === 0 ? (
-							<div className="text-center py-8">
-								<Target className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-								<p className="text-gray-500">
+							<div className="rounded-xl border border-slate-200 p-10 text-center">
+								<IconTarget
+									className="mx-auto text-slate-400"
+									size={36}
+									aria-hidden="true"
+								/>
+								<p className="mt-2 text-sm font-medium text-slate-900">
 									{topSavers.length === 0
-										? "No savings data found for the selected period"
-										: "No savers match your search criteria"}
+										? "No savings data"
+										: "No matching savers"}
+								</p>
+								<p className="mt-1 text-sm text-slate-500">
+									{topSavers.length === 0
+										? "No savings were recorded for this period."
+										: "Try a different search term."}
 								</p>
 							</div>
 						) : (
 							<>
-								<div className="mb-4 text-sm text-gray-600">
-									Showing {displaySavers.length} of {topSavers.length} total
+								<p className="mb-3 text-sm text-slate-500">
+									Showing{" "}
+									<span className="font-medium text-slate-900">
+										{displaySavers.length}
+									</span>{" "}
+									of{" "}
+									<span className="font-medium text-slate-900">
+										{topSavers.length}
+									</span>{" "}
 									savers
-									{searchTerm && ` (filtered by search)`}
-								</div>
-								<Table>
-									<TableHeader>
-										<TableRow>
-											<TableHead>Rank</TableHead>
-											<TableHead>Member</TableHead>
-											<TableHead>Contact</TableHead>
-											<TableHead>Membership</TableHead>
-											<TableHead>Total Savings</TableHead>
-											<TableHead>Transactions</TableHead>
-											<TableHead>Last Activity</TableHead>
-											<TableHead>Current Balance</TableHead>
-										</TableRow>
-									</TableHeader>
-									<TableBody>
-										{displaySavers.map((saver, index) => (
-											<TableRow
-												key={saver._id || saver.userId}
-												className={index < 3 ? "bg-muted/50" : ""}>
-												<TableCell>
-													<div className="flex items-center gap-2">
-														{index === 0 && (
-															<Award className="h-4 w-4 text-yellow-500" />
-														)}
-														{index === 1 && (
-															<Award className="h-4 w-4 text-gray-400" />
-														)}
-														{index === 2 && (
-															<Award className="h-4 w-4 text-amber-600" />
-														)}
-														<span className="font-medium">#{index + 1}</span>
-													</div>
-												</TableCell>
-												<TableCell>
-													<div>
-														<div className="font-medium">
-															{saver.userDetails ? (
-																<>
-																	{saver.userDetails.firstName}{" "}
-																	{saver.userDetails.lastName}
-																</>
-															) : (
-																<span className="text-gray-500">
-																	User #{index + 1}
-																</span>
+									{searchTerm && " (filtered by search)"}
+								</p>
+
+								<div className="overflow-hidden rounded-xl border border-slate-200">
+									<table className="w-full text-sm">
+										<thead className="bg-slate-50 text-xs text-slate-500">
+											<tr>
+												{[
+													"Rank",
+													"Member",
+													"Contact",
+													"Membership",
+													"Total savings",
+													"Transactions",
+													"Last activity",
+													"Current balance",
+												].map((heading) => (
+													<th
+														key={heading}
+														scope="col"
+														className="whitespace-nowrap px-4 py-3 text-left font-medium">
+														{heading}
+													</th>
+												))}
+											</tr>
+										</thead>
+										<tbody className="divide-y divide-slate-100">
+											{displaySavers.map((saver, index) => (
+												<tr
+													key={saver._id || saver.userId}
+													className="hover:bg-slate-50">
+													<td className="px-4 py-3">
+														<div className="flex items-center gap-2">
+															{index === 0 && (
+																<IconAward
+																	size={16}
+																	className="text-yellow-500"
+																	aria-hidden="true"
+																/>
 															)}
+															{index === 1 && (
+																<IconAward
+																	size={16}
+																	className="text-slate-400"
+																	aria-hidden="true"
+																/>
+															)}
+															{index === 2 && (
+																<IconAward
+																	size={16}
+																	className="text-amber-600"
+																	aria-hidden="true"
+																/>
+															)}
+															<span className="font-medium tabular-nums text-slate-900">
+																#{index + 1}
+															</span>
 														</div>
-														<div className="text-sm text-gray-500">
+													</td>
+													<td className="px-4 py-3">
+														<div className="font-medium text-slate-900">
+															{saver.userDetails
+																? `${saver.userDetails.firstName ?? ""} ${saver.userDetails.lastName ?? ""}`.trim() ||
+																	"Unnamed"
+																: `User #${index + 1}`}
+														</div>
+														<div className="text-xs text-slate-500">
 															{saver.userDetails?.otherName ||
 																"Details unavailable"}
 														</div>
-													</div>
-												</TableCell>
-												<TableCell>
-													<div className="text-sm">
-														<div>{saver.userDetails?.email || "N/A"}</div>
-														<div className="text-gray-500">
+													</td>
+													<td className="px-4 py-3">
+														<div className="text-xs text-slate-700">
+															{saver.userDetails?.email || "N/A"}
+														</div>
+														<div className="text-xs text-slate-400">
 															{saver.userDetails?.phone || "N/A"}
 														</div>
-													</div>
-												</TableCell>
-												<TableCell>
-													<Badge
-														variant="outline"
-														className={getMembershipBadge(
-															saver.userDetails?.membershipStatus || "unknown"
-														)}>
-														{saver.userDetails?.membershipStatus || "Unknown"}
-													</Badge>
-												</TableCell>
-												<TableCell className="font-semibold">
-													{formatCurrency(saver.totalSavingsAmount)}
-												</TableCell>
-												<TableCell>
-													<Badge variant="secondary">
-														{saver.savingsCount}
-													</Badge>
-												</TableCell>
-												<TableCell className="text-sm text-gray-500">
-													{formatDate(saver.lastSavingsDate)}
-												</TableCell>
-												<TableCell className="font-medium">
-													{formatCurrency(
-														saver.userDetails?.savingsBalance || 0
-													)}
-												</TableCell>
-											</TableRow>
-										))}
-									</TableBody>
-								</Table>
+													</td>
+													<td className="px-4 py-3">
+														<StatusBadge
+															status={
+																saver.userDetails?.membershipStatus || "unknown"
+															}
+														/>
+													</td>
+													<td className="px-4 py-3 font-semibold tabular-nums text-slate-900">
+														{formatCurrency(saver.totalSavingsAmount)}
+													</td>
+													<td className="px-4 py-3">
+														<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium tabular-nums text-slate-700">
+															{saver.savingsCount}
+														</span>
+													</td>
+													<td className="whitespace-nowrap px-4 py-3 text-xs text-slate-500">
+														{formatDate(saver.lastSavingsDate)}
+													</td>
+													<td className="px-4 py-3 font-medium tabular-nums text-slate-700">
+														{formatCurrency(
+															saver.userDetails?.savingsBalance || 0,
+														)}
+													</td>
+												</tr>
+											))}
+										</tbody>
+									</table>
+								</div>
 							</>
 						)}
-					</CardContent>
-				</Card>
+					</div>
+				</div>
 
-				{/* Insights Card */}
-				<Card>
-					<CardHeader>
-						<CardTitle className="flex items-center gap-2">
-							<TrendingUp className="h-5 w-5" />
-							Savings Insights & Recommendations
-						</CardTitle>
-					</CardHeader>
-					<CardContent>
-						<div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-							<div>
-								<h4 className="font-semibold mb-3">Top Performing Segments</h4>
-								<ul className="space-y-2 text-sm">
-									<li className="flex justify-between">
-										<span>Highest single saver:</span>
-										<span className="font-medium">
-											{topSavers.length > 0
-												? formatCurrency(topSavers[0].totalSavingsAmount)
-												: "N/A"}
-										</span>
-									</li>
-									<li className="flex justify-between">
-										<span>Most active saver:</span>
-										<span className="font-medium">
-											{topSavers.length > 0
-												? `${topSavers[0].savingsCount} transactions`
-												: "N/A"}
-										</span>
-									</li>
-									<li className="flex justify-between">
-										<span>Average per saver:</span>
-										<span className="font-medium">
-											{statistics && statistics.uniqueSaversCount > 0
-												? formatCurrency(
-														statistics.totalSavingsVolume /
-															statistics.uniqueSaversCount
-												  )
-												: "N/A"}
-										</span>
-									</li>
-								</ul>
-							</div>
-							<div>
-								<h4 className="font-semibold mb-3">Encouragement Strategies</h4>
-								<ul className="space-y-2 text-sm">
-									<li>• Send congratulatory messages to top 10 savers</li>
-									<li>• Create savings challenges for lower-ranked members</li>
-									<li>• Offer bonus interest for consistent savers</li>
-									<li>• Share success stories in newsletters</li>
-								</ul>
-							</div>
+				{/* Insights */}
+				<div className={CARD}>
+					<div className="border-b border-slate-200 p-4">
+						<h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+							<IconTrendingUp size={18} />
+							Savings insights
+						</h2>
+						<p className="mt-0.5 text-sm text-slate-500">
+							Highlights and suggestions based on the current ranking
+						</p>
+					</div>
+					<div className="grid gap-6 p-4 md:grid-cols-2">
+						<div>
+							<h3 className="mb-3 text-sm font-semibold text-slate-900">
+								Top performing segments
+							</h3>
+							<dl className="divide-y divide-slate-100">
+								{[
+									[
+										"Highest single saver",
+										topSavers.length > 0
+											? formatCurrency(topSavers[0].totalSavingsAmount)
+											: "N/A",
+									],
+									[
+										"Most active saver",
+										topSavers.length > 0
+											? `${topSavers[0].savingsCount} transactions`
+											: "N/A",
+									],
+									[
+										"Average per saver",
+										statistics && statistics.uniqueSaversCount > 0
+											? formatCurrency(
+													statistics.totalSavingsVolume /
+														statistics.uniqueSaversCount,
+												)
+											: "N/A",
+									],
+								].map(([label, value]) => (
+									<div
+										key={label}
+										className="flex justify-between gap-4 py-3 text-sm">
+										<dt className="text-slate-500">{label}</dt>
+										<dd className="font-medium tabular-nums text-slate-900">
+											{value}
+										</dd>
+									</div>
+								))}
+							</dl>
 						</div>
-					</CardContent>
-				</Card>
+
+						<div>
+							<h3 className="mb-3 text-sm font-semibold text-slate-900">
+								Encouragement strategies
+							</h3>
+							<ul className="space-y-2 text-sm text-slate-700">
+								{[
+									"Send congratulatory messages to top 10 savers",
+									"Create savings challenges for lower-ranked members",
+									"Offer bonus interest for consistent savers",
+									"Share success stories in newsletters",
+								].map((item) => (
+									<li
+										key={item}
+										className="flex gap-2 rounded-lg bg-slate-50 px-3 py-2">
+										<span aria-hidden="true" className="text-slate-400">
+											•
+										</span>
+										{item}
+									</li>
+								))}
+							</ul>
+						</div>
+					</div>
+				</div>
 			</div>
 		</>
 	);

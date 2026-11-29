@@ -1,25 +1,23 @@
-// app/api/admin/loans/repayments/route.js - UPDATED VERSION
+// app/api/admin/loans/repayments/route.js
+export const dynamic = "force-dynamic";
+
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 
-// Helper function for admin authentication
 async function adminOnly(request) {
 	const token = await getToken({ req: request });
-
 	if (!token || (token.role !== "super_admin" && token.role !== "admin")) {
 		return { error: "Unauthorized. Admin access required.", status: 403 };
 	}
-
 	return { userId: token.sub, role: token.role };
 }
 
-// GET - Get all repayments for admin review
+/* ---------- GET ---------- */
+
 export async function GET(request) {
 	try {
-		console.log("=== ADMIN REPAYMENTS API CALLED ===");
-
 		const authResult = await adminOnly(request);
 		if (authResult.error) {
 			return NextResponse.json(
@@ -29,40 +27,29 @@ export async function GET(request) {
 		}
 
 		const { searchParams } = new URL(request.url);
-		const status = searchParams.get("status") || "pending_review";
+		const statusParam = searchParams.get("status") || "pending_review";
 		const page = parseInt(searchParams.get("page")) || 1;
-		const limit = parseInt(searchParams.get("limit")) || 10;
+		const limit = parseInt(searchParams.get("limit")) || 50;
 		const loanId = searchParams.get("loanId");
-
-		console.log("Admin repayments query:", { status, page, limit, loanId });
 
 		const { db } = await connectToDatabase();
 
-		// Build match query
-		const matchQuery = { status };
+		const matchQuery = {};
+
+		// Accept "pending_review", "pending", "approved", "rejected", "all"
+		if (statusParam === "pending_review") {
+			matchQuery.status = { $in: ["pending_review", "pending"] };
+		} else if (statusParam !== "all") {
+			matchQuery.status = statusParam;
+		}
+
 		if (loanId) {
+			if (!ObjectId.isValid(loanId)) {
+				return NextResponse.json({ error: "Invalid loan ID" }, { status: 400 });
+			}
 			matchQuery.loanId = new ObjectId(loanId);
 		}
 
-		// Debug: Check all collections
-		const collections = await db.listCollections().toArray();
-		console.log(
-			"Available collections:",
-			collections.map((c) => c.name),
-		);
-
-		// Check both possible collection names
-		const loanRepaymentsCount = await db
-			.collection("loan_repayments")
-			.countDocuments({});
-		const repaymentsCount = await db
-			.collection("repayments")
-			.countDocuments({});
-
-		console.log("loan_repayments count:", loanRepaymentsCount);
-		console.log("repayments count:", repaymentsCount);
-
-		// Use the correct collection (loan_repayments based on your POST endpoint)
 		const repayments = await db
 			.collection("loan_repayments")
 			.aggregate([
@@ -110,8 +97,6 @@ export async function GET(request) {
 			])
 			.toArray();
 
-		console.log(`Found ${repayments.length} repayments with status: ${status}`);
-
 		const total = await db
 			.collection("loan_repayments")
 			.countDocuments(matchQuery);
@@ -125,11 +110,6 @@ export async function GET(request) {
 				total,
 				pages: Math.ceil(total / limit),
 			},
-			debug: {
-				collection: "loan_repayments",
-				totalInCollection: loanRepaymentsCount,
-				query: matchQuery,
-			},
 		});
 	} catch (error) {
 		console.error("Admin GET repayments error:", error);
@@ -140,7 +120,8 @@ export async function GET(request) {
 	}
 }
 
-// PATCH - Update repayment status (approve/reject)
+/* ---------- PATCH (approve / reject) ---------- */
+
 export async function PATCH(request) {
 	try {
 		const authResult = await adminOnly(request);
@@ -153,9 +134,11 @@ export async function PATCH(request) {
 
 		const { repaymentId, status, reviewNotes } = await request.json();
 
-		console.log("Admin PATCH repayment:", { repaymentId, status });
-
-		if (!repaymentId || !status || !["approved", "rejected"].includes(status)) {
+		if (
+			!repaymentId ||
+			!ObjectId.isValid(repaymentId) ||
+			!["approved", "rejected"].includes(status)
+		) {
 			return NextResponse.json(
 				{ error: "Valid repayment ID and status are required" },
 				{ status: 400 },
@@ -164,10 +147,9 @@ export async function PATCH(request) {
 
 		const { db } = await connectToDatabase();
 
-		// Find repayment
-		const repayment = await db.collection("loan_repayments").findOne({
-			_id: new ObjectId(repaymentId),
-		});
+		const repayment = await db
+			.collection("loan_repayments")
+			.findOne({ _id: new ObjectId(repaymentId) });
 
 		if (!repayment) {
 			return NextResponse.json(
@@ -176,9 +158,6 @@ export async function PATCH(request) {
 			);
 		}
 
-		console.log("Found repayment to update:", repayment._id);
-
-		// Update repayment status
 		const updateData = {
 			status,
 			reviewedAt: new Date(),
@@ -192,43 +171,40 @@ export async function PATCH(request) {
 			.collection("loan_repayments")
 			.updateOne({ _id: new ObjectId(repaymentId) }, { $set: updateData });
 
-		// If approved, update loan balance and create payment record
+		let isFullyPaid = false;
+
 		if (status === "approved") {
-			// Get the loan to calculate remaining balance
-			const loan = await db.collection("loans").findOne({
-				_id: repayment.loanId,
-			});
+			// Repayment may store loanId as string or ObjectId — try both
+			const loanObjectId =
+				repayment.loanId instanceof ObjectId
+					? repayment.loanId
+					: new ObjectId(String(repayment.loanId));
+
+			const loan = await db.collection("loans").findOne({ _id: loanObjectId });
 
 			if (loan) {
-				console.log("Updating loan after repayment approval:", loan._id);
-
-				const currentBalance =
-					loan.loanDetails?.remainingBalance ||
-					loan.loanDetails?.totalLoanAmount;
-				const newBalance = Math.max(0, currentBalance - repayment.amount);
-
-				// Update loan balance and status
-				const updateLoanData = {
-					"loanDetails.remainingBalance": newBalance,
-					"loanDetails.paidAmount":
-						(loan.loanDetails?.paidAmount || 0) + repayment.amount,
-					updatedAt: new Date(),
-				};
-
-				// If fully paid, mark as completed
-				if (newBalance <= 0) {
-					updateLoanData.status = "completed";
-				} else {
-					updateLoanData.status = "active";
-				}
+				const currentBalance = Number(
+					loan.loanDetails?.remainingBalance ??
+						loan.loanDetails?.totalLoanAmount ??
+						0,
+				);
+				const amount = Number(repayment.amount) || 0;
+				const newBalance = Math.max(0, currentBalance - amount);
+				isFullyPaid = newBalance <= 0;
 
 				await db.collection("loans").updateOne(
-					{ _id: repayment.loanId },
+					{ _id: loanObjectId },
 					{
-						$set: updateLoanData,
+						$set: {
+							"loanDetails.remainingBalance": newBalance,
+							"loanDetails.paidAmount":
+								(Number(loan.loanDetails?.paidAmount) || 0) + amount,
+							status: isFullyPaid ? "completed" : "active",
+							updatedAt: new Date(),
+						},
 						$push: {
 							payments: {
-								amount: repayment.amount,
+								amount,
 								type: "repayment",
 								date: new Date(),
 								description: "Monthly loan repayment",
@@ -237,14 +213,13 @@ export async function PATCH(request) {
 						},
 					},
 				);
-
-				console.log("Loan updated successfully");
 			}
 		}
 
 		return NextResponse.json({
 			status: "success",
 			message: `Repayment ${status} successfully`,
+			isFullyPaid,
 		});
 	} catch (error) {
 		console.error("Admin PATCH repayment error:", error);

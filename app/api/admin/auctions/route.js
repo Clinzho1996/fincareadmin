@@ -1,14 +1,23 @@
 // app/api/admin/auctions/route.js
-import { authenticate } from "@/lib/middleware"; // separate admin auth middleware
+export const dynamic = "force-dynamic";
+
+import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 
-// GET all auctions (admin view)
 export async function GET(request) {
 	try {
+		const authResult = await authenticate(request);
+		if (authResult.error) {
+			return NextResponse.json(
+				{ error: authResult.error },
+				{ status: authResult.status },
+			);
+		}
+
 		const { searchParams } = new URL(request.url);
-		const type = searchParams.get("type") || "all"; // all, admin, user
+		const type = searchParams.get("type") || "all";
 
 		const { db } = await connectToDatabase();
 
@@ -20,11 +29,7 @@ export async function GET(request) {
 				.find({})
 				.sort({ createdAt: -1 })
 				.toArray();
-
-			auctions = [
-				...auctions,
-				...adminAuctions.map((a) => ({ ...a, type: "admin" })),
-			];
+			auctions.push(...adminAuctions.map((a) => ({ ...a, type: "admin" })));
 		}
 
 		if (type === "all" || type === "user") {
@@ -33,14 +38,9 @@ export async function GET(request) {
 				.find({})
 				.sort({ createdAt: -1 })
 				.toArray();
-
-			auctions = [
-				...auctions,
-				...userAuctions.map((a) => ({ ...a, type: "user" })),
-			];
+			auctions.push(...userAuctions.map((a) => ({ ...a, type: "user" })));
 		}
 
-		// Sort by creation date
 		auctions.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
 		return NextResponse.json({ auctions });
@@ -48,16 +48,21 @@ export async function GET(request) {
 		console.error("GET /api/admin/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// POST: Create a new auction
-// app/api/admin/auction-investment/route.js
-
 export async function POST(request) {
 	try {
+		const authResult = await authenticate(request);
+		if (authResult.error) {
+			return NextResponse.json(
+				{ error: authResult.error },
+				{ status: authResult.status },
+			);
+		}
+
 		const {
 			name,
 			amount,
@@ -83,13 +88,12 @@ export async function POST(request) {
 		) {
 			return NextResponse.json(
 				{ error: "All fields are required" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
 		const { db } = await connectToDatabase();
 
-		// 1️⃣ Create investment
 		const newInvestment = {
 			name,
 			amount,
@@ -105,17 +109,14 @@ export async function POST(request) {
 			.collection("admin_investments")
 			.insertOne(newInvestment);
 
-		// 2️⃣ Create auction for this investment
-		const investmentId = investmentResult.insertedId;
-
 		const newAuction = {
-			investmentId,
+			investmentId: investmentResult.insertedId,
 			investmentName: name,
 			auctionName,
 			description: description || "",
 			reservePrice,
 			currentBid: 0,
-			duration, // in days
+			duration,
 			status: "active",
 			startDate: new Date(),
 			endDate: new Date(Date.now() + duration * 24 * 60 * 60 * 1000),
@@ -128,36 +129,35 @@ export async function POST(request) {
 		return NextResponse.json(
 			{
 				message: "Investment and auction created successfully",
-				investmentId,
+				investmentId: investmentResult.insertedId,
 				auctionId: auctionResult.insertedId,
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
-		console.error("POST /api/admin/auction-investment error:", error);
+		console.error("POST /api/admin/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// PUT: Update an auction by ID
 export async function PUT(request) {
 	try {
 		const authResult = await authenticate(request);
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
 		const { auctionId, ...updateData } = await request.json();
-		if (!auctionId) {
+		if (!auctionId || !ObjectId.isValid(auctionId)) {
 			return NextResponse.json(
-				{ error: "Auction ID is required" },
-				{ status: 400 }
+				{ error: "Valid auction ID is required" },
+				{ status: 400 },
 			);
 		}
 
@@ -177,29 +177,28 @@ export async function PUT(request) {
 		console.error("PUT /api/admin/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// DELETE: Delete an auction by ID
 export async function DELETE(request) {
 	try {
 		const authResult = await authenticate(request);
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
 		const { searchParams } = new URL(request.url);
 		const auctionId = searchParams.get("auctionId");
 
-		if (!auctionId) {
+		if (!auctionId || !ObjectId.isValid(auctionId)) {
 			return NextResponse.json(
-				{ error: "Auction ID is required" },
-				{ status: 400 }
+				{ error: "Valid auction ID is required" },
+				{ status: 400 },
 			);
 		}
 
@@ -217,7 +216,7 @@ export async function DELETE(request) {
 		console.error("DELETE /api/admin/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
