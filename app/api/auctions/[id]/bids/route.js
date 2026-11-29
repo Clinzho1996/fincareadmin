@@ -1,17 +1,52 @@
-// app/api/auctions/[id]/bids/route.js - FIXED VERSION
+// app/api/auctions/[id]/bids/route.js
+export const dynamic = "force-dynamic";
+
 import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
 
-// GET - Get all bids for a specific auction
+/* ---------- Find an auction in either collection ---------- */
+
+async function findAuction(db, id) {
+	const objectId = new ObjectId(id);
+
+	// Admin-created auctions
+	const adminAuction = await db
+		.collection("auctions")
+		.findOne({ _id: objectId });
+	if (adminAuction) {
+		return {
+			auction: adminAuction,
+			source: "auctions",
+			bidsCollection: "bids",
+		};
+	}
+
+	// User-created auctions
+	const userAuction = await db
+		.collection("user_auctions")
+		.findOne({ _id: objectId });
+	if (userAuction) {
+		return {
+			auction: userAuction,
+			source: "user_auctions",
+			bidsCollection: "user_bids",
+		};
+	}
+
+	return null;
+}
+
+/* ---------- GET: fetch auction + bids + statistics ---------- */
+
 export async function GET(request, { params }) {
 	try {
 		const authResult = await authenticate(request);
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -20,27 +55,24 @@ export async function GET(request, { params }) {
 		if (!ObjectId.isValid(id)) {
 			return NextResponse.json(
 				{ error: "Invalid auction ID" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
 		const { db } = await connectToDatabase();
 
-		// Check if auction exists
-		const auction = await db.collection("auctions").findOne({
-			_id: new ObjectId(id),
-		});
-
-		if (!auction) {
+		const found = await findAuction(db, id);
+		if (!found) {
 			return NextResponse.json({ error: "Auction not found" }, { status: 404 });
 		}
 
-		// Get all bids for this auction with user information
+		const { auction, source, bidsCollection } = found;
+
 		const bids = await db
-			.collection("bids")
+			.collection(bidsCollection)
 			.aggregate([
 				{ $match: { auctionId: new ObjectId(id) } },
-				{ $sort: { amount: -1, createdAt: -1 } }, // Sort by highest bid first
+				{ $sort: { amount: -1, createdAt: -1 } },
 				{
 					$lookup: {
 						from: "users",
@@ -66,16 +98,14 @@ export async function GET(request, { params }) {
 			])
 			.toArray();
 
-		// Calculate bidding statistics
 		const totalBids = bids.length;
-		const uniqueBidders = [
-			...new Set(bids.map((bid) => bid.userId?.toString())),
-		].length;
+		const uniqueBidders = new Set(
+			bids.map((bid) => bid.user?.[0]?._id?.toString()).filter(Boolean),
+		).size;
 
-		// Get current user's highest bid
 		const currentUserId = authResult.userId;
 		const userBids = bids.filter(
-			(bid) => bid.user && bid.user[0]?._id?.toString() === currentUserId
+			(bid) => bid.user?.[0]?._id?.toString() === currentUserId,
 		);
 		const userHighestBid =
 			userBids.length > 0 ? Math.max(...userBids.map((bid) => bid.amount)) : 0;
@@ -88,6 +118,7 @@ export async function GET(request, { params }) {
 		};
 
 		return NextResponse.json({
+			source,
 			auction: {
 				_id: auction._id,
 				auctionName: auction.auctionName,
@@ -115,96 +146,80 @@ export async function GET(request, { params }) {
 		console.error("GET /api/auctions/[id]/bids error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// POST - Place a new bid on an auction
+/* ---------- POST: place a new bid ---------- */
+
 export async function POST(request, { params }) {
 	try {
 		const authResult = await authenticate(request);
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
-		// Use the userId from authResult
 		const userId = authResult.userId;
-
 		if (!userId) {
 			return NextResponse.json(
 				{ error: "User authentication failed - no user ID found" },
-				{ status: 401 }
+				{ status: 401 },
 			);
 		}
 
 		const { id } = params;
-
 		if (!ObjectId.isValid(id)) {
 			return NextResponse.json(
 				{ error: "Invalid auction ID" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
 		const { amount, bidType, percentage } = await request.json();
 
-		// Validate bid type
 		if (!bidType || (bidType !== "absolute" && bidType !== "percentage")) {
 			return NextResponse.json(
 				{ error: "Valid bid type is required (absolute or percentage)" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
 		const { db } = await connectToDatabase();
 
-		// Check if auction exists
-		const auction = await db.collection("auctions").findOne({
-			_id: new ObjectId(id),
-		});
-
-		if (!auction) {
+		const found = await findAuction(db, id);
+		if (!found) {
 			return NextResponse.json({ error: "Auction not found" }, { status: 404 });
 		}
 
-		// Check if auction has a userId - if not, it might be an admin-created auction
-		if (!auction.userId) {
-			console.log("Auction has no userId, allowing bid placement");
-			// Continue with bid placement instead of returning error
-		} else {
-			// Convert both IDs to string for safe comparison
-			const auctionUserIdStr = auction.userId.toString();
-			const authUserIdStr = userId.toString();
+		const { auction, source, bidsCollection } = found;
 
-			// Cannot bid on your own auction
-			if (auctionUserIdStr === authUserIdStr) {
+		// Owner can't bid on their own auction
+		if (auction.userId) {
+			if (auction.userId.toString() === userId.toString()) {
 				return NextResponse.json(
 					{ error: "Cannot bid on your own auction" },
-					{ status: 400 }
+					{ status: 400 },
 				);
 			}
 		}
 
-		// Check if auction is active
 		if (auction.status !== "active") {
 			return NextResponse.json(
 				{ error: "Auction is not active" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
-		// Check if auction has ended
-		if (new Date() > new Date(auction.endDate)) {
+		if (auction.endDate && new Date() > new Date(auction.endDate)) {
 			return NextResponse.json({ error: "Auction has ended" }, { status: 400 });
 		}
 
 		let finalAmount = amount;
 
-		// Handle percentage-based bidding
 		if (bidType === "percentage") {
 			if (!percentage || percentage <= 0 || percentage > 100) {
 				return NextResponse.json(
@@ -212,21 +227,16 @@ export async function POST(request, { params }) {
 						error:
 							"Valid percentage between 1 and 100 is required for percentage bids",
 					},
-					{ status: 400 }
+					{ status: 400 },
 				);
 			}
 
 			let baseAmount = 0;
-
-			// Determine base amount for percentage calculation
 			if (auction.totalInvestmentValue) {
-				// For investment auctions: percentage of total investment
 				baseAmount = auction.totalInvestmentValue;
 			} else if (auction.startingPrice) {
-				// For regular auctions: percentage of starting price
 				baseAmount = auction.startingPrice;
 			} else {
-				// Fallback: use current bid
 				baseAmount = auction.currentBid || auction.reservePrice || 0;
 			}
 
@@ -236,22 +246,13 @@ export async function POST(request, { params }) {
 						error:
 							"Cannot calculate percentage bid - no valid base amount available",
 					},
-					{ status: 400 }
+					{ status: 400 },
 				);
 			}
 
 			finalAmount = (percentage / 100) * baseAmount;
-
-			console.log("Percentage bid processed:", {
-				percentage: percentage,
-				baseAmount: baseAmount,
-				calculatedAmount: finalAmount,
-				auctionId: auction._id,
-			});
 		}
 
-		// 🚨 CRITICAL FIX: Only apply minimum bid increment to ABSOLUTE bids
-		// Percentage bids should NOT have minimum increment requirement
 		if (bidType === "absolute") {
 			const minBidIncrement = auction.minBidIncrement || 5;
 			const minBidAmount =
@@ -261,19 +262,15 @@ export async function POST(request, { params }) {
 				return NextResponse.json(
 					{
 						error: `Bid must be at least ₦${minBidAmount.toFixed(
-							2
+							2,
 						)} (${minBidIncrement}% increase)`,
 						minBidAmount,
 					},
-					{ status: 400 }
+					{ status: 400 },
 				);
 			}
 		}
 
-		// 🚨 REMOVED: Don't apply the duplicate minimum bid increment check
-		// This was applying to ALL bids including percentage bids
-
-		// Check if bid meets reserve price
 		if (finalAmount < (auction.reservePrice || 0)) {
 			return NextResponse.json(
 				{
@@ -281,11 +278,10 @@ export async function POST(request, { params }) {
 						auction.reservePrice || 0
 					).toLocaleString()}`,
 				},
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
-		// Check if bid is higher than current bid (applies to both bid types)
 		if (finalAmount <= (auction.currentBid || 0)) {
 			return NextResponse.json(
 				{
@@ -293,11 +289,10 @@ export async function POST(request, { params }) {
 						auction.currentBid || 0
 					).toLocaleString()}`,
 				},
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
-		// Check if user has sufficient funds
 		const user = await db
 			.collection("users")
 			.findOne({ _id: new ObjectId(userId) });
@@ -305,7 +300,7 @@ export async function POST(request, { params }) {
 		if (!user || (user.savingsBalance || 0) < finalAmount) {
 			return NextResponse.json(
 				{ error: "Insufficient funds to place bid" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -314,12 +309,12 @@ export async function POST(request, { params }) {
 			.collection("users")
 			.updateOne(
 				{ _id: new ObjectId(userId) },
-				{ $inc: { savingsBalance: -finalAmount } }
+				{ $inc: { savingsBalance: -finalAmount } },
 			);
 
-		// If there was a previous highest bid, refund that user
+		// Refund the previous highest bidder
 		if ((auction.currentBid || 0) > 0) {
-			const previousBid = await db.collection("bids").findOne({
+			const previousBid = await db.collection(bidsCollection).findOne({
 				auctionId: new ObjectId(id),
 				amount: auction.currentBid,
 				status: "leading",
@@ -330,66 +325,53 @@ export async function POST(request, { params }) {
 					.collection("users")
 					.updateOne(
 						{ _id: previousBid.userId },
-						{ $inc: { savingsBalance: previousBid.amount } }
+						{ $inc: { savingsBalance: previousBid.amount } },
 					);
 
-				// Update previous bid status
 				await db
-					.collection("bids")
+					.collection(bidsCollection)
 					.updateOne(
 						{ _id: previousBid._id },
-						{ $set: { status: "outbid", updatedAt: new Date() } }
+						{ $set: { status: "outbid", updatedAt: new Date() } },
 					);
 			}
 		}
 
-		// Create the new bid with bid type and percentage if applicable
 		const newBid = {
 			auctionId: new ObjectId(id),
 			userId: new ObjectId(userId),
 			amount: finalAmount,
-			bidType: bidType,
-			...(bidType === "percentage" && { percentage: percentage }),
+			bidType,
+			...(bidType === "percentage" && { percentage }),
 			status: "leading",
 			createdAt: new Date(),
 			updatedAt: new Date(),
 		};
 
-		const result = await db.collection("bids").insertOne(newBid);
+		const result = await db.collection(bidsCollection).insertOne(newBid);
 
-		// Update auction with new current bid
-		await db.collection("auctions").updateOne(
-			{ _id: new ObjectId(id) },
-			{
-				$set: {
-					currentBid: finalAmount,
-					updatedAt: new Date(),
-				},
-			}
-		);
-
-		// If this is the first bid, log it
-		if ((auction.currentBid || 0) === 0) {
-			console.log(
-				`Auction "${auction.auctionName}" has received its first bid of ${finalAmount}`
+		await db
+			.collection(source)
+			.updateOne(
+				{ _id: new ObjectId(id) },
+				{ $set: { currentBid: finalAmount, updatedAt: new Date() } },
 			);
-		}
 
 		return NextResponse.json(
 			{
 				message: "Bid placed successfully",
 				bidId: result.insertedId,
 				amount: finalAmount,
-				bidType: bidType,
-				...(bidType === "percentage" && { percentage: percentage }),
+				bidType,
+				...(bidType === "percentage" && { percentage }),
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("POST /api/auctions/[id]/bids error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }

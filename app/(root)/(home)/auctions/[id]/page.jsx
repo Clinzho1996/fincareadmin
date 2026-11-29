@@ -73,7 +73,7 @@ export default function AdminAuctionDetailPage() {
 	const fetchAuctionDetails = async () => {
 		try {
 			setLoading(true);
-			const response = await fetch(`/api/admin/auctions/${auctionId}/bids`, {
+			const response = await fetch(`/api/auctions/${auctionId}/bids`, {
 				headers: {
 					Authorization: `Bearer ${accessToken}`,
 				},
