@@ -1086,7 +1086,7 @@ export default function LoanDetailsPage() {
 						{dialog.decision === "approve" ? (
 							<p className="mt-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
 								Approving marks this repayment as received and reduces the
-								loan's remaining balance.
+								loan&apos;s remaining balance.
 							</p>
 						) : (
 							<label className="mt-3 block text-sm font-medium text-slate-700">
