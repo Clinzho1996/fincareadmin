@@ -197,21 +197,32 @@ export async function DELETE(request) {
 
 		if (!auctionId || !ObjectId.isValid(auctionId)) {
 			return NextResponse.json(
-				{ error: "Valid auction ID is required" },
+				{ error: "Invalid auction ID" },
 				{ status: 400 },
 			);
 		}
 
 		const { db } = await connectToDatabase();
-		const result = await db
-			.collection("auctions")
-			.deleteOne({ _id: new ObjectId(auctionId) });
+		const _id = new ObjectId(auctionId);
 
-		if (result.deletedCount === 0) {
-			return NextResponse.json({ error: "Auction not found" }, { status: 404 });
+		// 1) Admin auctions
+		const adminResult = await db.collection("auctions").deleteOne({ _id });
+		if (adminResult.deletedCount > 0) {
+			await db.collection("bids").deleteMany({ auctionId: _id });
+			return NextResponse.json({ message: "Auction deleted successfully" });
 		}
 
-		return NextResponse.json({ message: "Auction deleted successfully" });
+		// 2) User auctions
+		const userResult = await db.collection("user_auctions").deleteOne({ _id });
+		if (userResult.deletedCount > 0) {
+			await db
+				.collection("user_bids")
+				.deleteMany({ auctionId: _id })
+				.catch(() => {});
+			return NextResponse.json({ message: "Auction deleted successfully" });
+		}
+
+		return NextResponse.json({ error: "Auction not found" }, { status: 404 });
 	} catch (error) {
 		console.error("DELETE /api/admin/auctions error:", error);
 		return NextResponse.json(

@@ -113,7 +113,11 @@ const AuctionTable = () => {
 			toast.success("Auction deleted successfully.");
 		} catch (error) {
 			console.error("Error deleting auction:", error);
-			toast.error("Failed to delete auction.");
+			const message =
+				axios.isAxiosError(error) && error.response?.data?.error
+					? error.response.data.error
+					: "Failed to delete auction.";
+			toast.error(message);
 		}
 	};
 
@@ -354,8 +358,8 @@ const AuctionTable = () => {
 				<Modal onClose={closeDeleteModal} isOpen={isDeleteModalOpen}>
 					<div className="font-inter">
 						<p className="text-sm text-slate-700">
-							Are you sure you want to delete the auction "
-							{selectedRow?.auctionName}"?
+							Are you sure you want to delete the auction "{selectedRow?.title}
+							"?
 						</p>
 						<p className="mt-1 text-sm text-slate-500">
 							This action cannot be undone.
@@ -367,7 +371,7 @@ const AuctionTable = () => {
 								Cancel
 							</Button>
 							<Button
-								className="h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
+								className="h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red-700"
 								onClick={async () => {
 									await deleteAuction(selectedRow._id);
 									closeDeleteModal();

@@ -10,7 +10,7 @@ export async function GET(request) {
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -53,7 +53,7 @@ export async function GET(request) {
 					userHasBid: !!userBid,
 					userBidAmount: userBid?.amount || 0,
 				};
-			})
+			}),
 		);
 
 		return NextResponse.json({ auctions: auctionsWithBidInfo });
@@ -61,7 +61,7 @@ export async function GET(request) {
 		console.error("GET /api/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
@@ -72,7 +72,7 @@ export async function POST(request) {
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -85,7 +85,7 @@ export async function POST(request) {
 					error:
 						"Investment ID, auction name, reserve price, and duration are required",
 				},
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -100,7 +100,7 @@ export async function POST(request) {
 		if (!investment) {
 			return NextResponse.json(
 				{ error: "Investment not found" },
-				{ status: 404 }
+				{ status: 404 },
 			);
 		}
 
@@ -113,7 +113,7 @@ export async function POST(request) {
 		if (existingAuction) {
 			return NextResponse.json(
 				{ error: "This investment is already in an active auction" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -146,13 +146,56 @@ export async function POST(request) {
 				message: "Auction created successfully",
 				auctionId: result.insertedId,
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("POST /api/auctions error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
+		);
+	}
+}
+
+export async function DELETE(request) {
+	try {
+		const authResult = await authenticate(request);
+		if (authResult.error) {
+			return NextResponse.json(
+				{ error: authResult.error },
+				{ status: authResult.status },
+			);
+		}
+
+		const { searchParams } = new URL(request.url);
+		const auctionId = searchParams.get("auctionId");
+
+		if (!auctionId || !ObjectId.isValid(auctionId)) {
+			return NextResponse.json(
+				{ error: "Invalid auction ID" },
+				{ status: 400 },
+			);
+		}
+
+		const { db } = await connectToDatabase();
+
+		const result = await db
+			.collection("auctions")
+			.deleteOne({ _id: new ObjectId(auctionId) });
+
+		if (result.deletedCount === 0) {
+			return NextResponse.json({ error: "Auction not found" }, { status: 404 });
+		}
+
+		return NextResponse.json(
+			{ message: "Auction deleted successfully" },
+			{ status: 200 },
+		);
+	} catch (error) {
+		console.error("DELETE /api/auctions error:", error);
+		return NextResponse.json(
+			{ error: "Internal server error" },
+			{ status: 500 },
 		);
 	}
 }
