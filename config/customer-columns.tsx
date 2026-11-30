@@ -963,7 +963,7 @@ const CustomerTable = () => {
 								type="button"
 								className={
 									confirmAction.type === "delete"
-										? "h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700"
+										? "h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red-700"
 										: primaryClass
 								}
 								onClick={handleConfirm}

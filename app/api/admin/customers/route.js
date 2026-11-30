@@ -7,45 +7,41 @@ import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 import nodemailer from "nodemailer";
 
+// A loan counts toward a customer's total once it's been approved.
+const DISBURSED_STATUSES = ["approved", "active", "completed", "liquidated"];
+
 export async function GET(request) {
 	try {
-		// Authenticate the request
 		const authResult = await authenticate(request);
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
-		// Connect to database first
 		const { db } = await connectToDatabase();
 
 		const token = await getToken({ req: request });
-
 		if (!token || (token.role !== "super_admin" && token.role !== "admin")) {
 			return NextResponse.json(
 				{ error: "Unauthorized. Super admin access required." },
-				{ status: 403 }
+				{ status: 403 },
 			);
 		}
 
 		const { searchParams } = new URL(request.url);
 
-		// Get pagination parameters
 		const page = parseInt(searchParams.get("page")) || 1;
 		const limit = parseInt(searchParams.get("limit")) || 10;
 		const skip = (page - 1) * limit;
 
-		// Get filter parameters
 		const search = searchParams.get("search") || "";
 		const status = searchParams.get("status") || "";
 		const membershipLevel = searchParams.get("membershipLevel") || "";
 
-		// Build filter query
-		let filter = {};
+		const filter = {};
 
-		// Search filter (by name, email, or phone)
 		if (search) {
 			filter.$or = [
 				{ firstName: { $regex: search, $options: "i" } },
@@ -55,20 +51,16 @@ export async function GET(request) {
 			];
 		}
 
-		// Membership status filter
 		if (status && status !== "all") {
 			filter.membershipStatus = status;
 		}
 
-		// Membership level filter
 		if (membershipLevel && membershipLevel !== "all") {
 			filter.membershipLevel = membershipLevel;
 		}
 
-		// Get total count for pagination
 		const total = await db.collection("users").countDocuments(filter);
 
-		// Get users with pagination and filtering
 		const users = await db
 			.collection("users")
 			.find(filter, { projection: { password: 0, otp: 0 } })
@@ -77,110 +69,131 @@ export async function GET(request) {
 			.limit(limit)
 			.toArray();
 
-		// Calculate additional stats for each user
-		// In your GET endpoint, replace the usersWithStats mapping:
-		const usersWithStats = await Promise.all(
-			users.map(async (user) => {
-				console.log(`=== PROCESSING USER: ${user._id} ===`);
-				console.log("Stored financial data:", {
-					savingsBalance: user.savingsBalance,
-					totalInvestment: user.totalInvestment,
-					totalLoans: user.totalLoans,
-					totalAuctions: user.totalAuctions,
-				});
+		// Collect ids once — used by every per-customer aggregation below
+		const userIdStrings = users.map((u) => u._id.toString());
+		const userIdObjects = users.map((u) => u._id);
 
-				// Try different user ID formats for querying
-				const userIdObjectId = user._id; // This is already an ObjectId
-				const userIdString = user._id.toString();
-
-				// Query related records (for counts and detailed info)
-				const savings = await db
-					.collection("savings")
-					.find({
-						userId: { $in: [userIdObjectId, userIdString] },
-					})
-					.toArray();
-
-				const investments = await db
-					.collection("investments")
-					.find({
-						userId: { $in: [userIdObjectId, userIdString] },
-					})
-					.toArray();
-
-				const loans = await db
-					.collection("loans")
-					.find({
-						userId: { $in: [userIdObjectId, userIdString] },
-					})
-					.toArray();
-
-				const auctions = await db
-					.collection("auctions")
-					.find({
-						userId: { $in: [userIdObjectId, userIdString] },
-					})
-					.toArray();
-
-				// Use STORED values from user document for totals, not calculated ones
-				// This is the key fix - use the values that were set via the edit form
-				const totalSavings = user.savingsBalance || 0;
-				const totalInvestment = user.totalInvestment || 0;
-				const totalLoans = user.totalLoans || 0; // Use stored value, not calculated
-				const totalAuctions = user.totalAuctions || 0; // Use stored value, not calculated
-
-				// Calculate counts for informational purposes
-				const savingsCount = savings.length;
-				const investmentsCount = investments.length;
-				const loansCount = loans.length;
-				const auctionsCount = auctions.length;
-
-				// For debugging, also calculate what the "old" way would show
-				const calculatedTotalLoans = loans.reduce(
-					(sum, l) => sum + Number(l.loanAmount || 0),
-					0
-				);
-				const calculatedTotalAuctions = auctions.length;
-
-				console.log(`User ${user._id} comparison:`, {
-					storedTotalLoans: totalLoans,
-					calculatedTotalLoans: calculatedTotalLoans,
-					storedTotalAuctions: totalAuctions,
-					calculatedTotalAuctions: calculatedTotalAuctions,
-				});
-
-				// Determine membership status
-				let isMember = "none";
-				if (
-					user.membershipLevel === "basic" ||
-					user.membershipLevel === "premium"
-				) {
-					isMember =
-						user.membershipStatus === "approved" ? "member" : "pending";
-				}
-
-				return {
-					...user,
-					// Use the stored values that come from manual edits
-					totalSavings,
-					savingsBalance: totalSavings, // Alias for consistency
-					totalInvestment,
-					totalLoans, // This now uses the manually set value
-					totalAuctions, // This now uses the manually set value
-					isMember,
-					// Counts for informational purposes
-					savingsCount,
-					investmentsCount,
-					loansCount,
-					auctionsCount,
-					// Debug info (remove in production)
-					_calculatedTotals: {
-						loans: calculatedTotalLoans,
-						auctions: calculatedTotalAuctions,
+		// Compute every customer's loan total in one pass.
+		// Keyed by string so mixed string/ObjectId userIds both match.
+		const loanTotalsByUser = new Map();
+		if (userIdStrings.length > 0) {
+			const loanTotals = await db
+				.collection("loans")
+				.aggregate([
+					{
+						$match: {
+							status: { $in: DISBURSED_STATUSES },
+							$expr: {
+								$in: [{ $toString: "$userId" }, userIdStrings],
+							},
+						},
 					},
-				};
-			})
-		);
+					{
+						$group: {
+							_id: { $toString: "$userId" },
+							total: {
+								$sum: { $toDouble: { $ifNull: ["$loanAmount", 0] } },
+							},
+						},
+					},
+				])
+				.toArray();
+
+			for (const row of loanTotals) {
+				loanTotalsByUser.set(row._id, row.total);
+			}
+		}
+
+		// Counts for savings / investments / auctions — one aggregation each
+		const countsByUser = {
+			savings: new Map(),
+			investments: new Map(),
+			auctions: new Map(),
+		};
+
+		if (userIdStrings.length > 0) {
+			const [savingsCounts, investmentCounts, auctionCounts] =
+				await Promise.all([
+					db
+						.collection("savings")
+						.aggregate([
+							{
+								$match: {
+									$expr: { $in: [{ $toString: "$userId" }, userIdStrings] },
+								},
+							},
+							{ $group: { _id: { $toString: "$userId" }, count: { $sum: 1 } } },
+						])
+						.toArray(),
+					db
+						.collection("investments")
+						.aggregate([
+							{
+								$match: {
+									$expr: { $in: [{ $toString: "$userId" }, userIdStrings] },
+								},
+							},
+							{ $group: { _id: { $toString: "$userId" }, count: { $sum: 1 } } },
+						])
+						.toArray(),
+					db
+						.collection("auctions")
+						.aggregate([
+							{
+								$match: {
+									$expr: { $in: [{ $toString: "$userId" }, userIdStrings] },
+								},
+							},
+							{ $group: { _id: { $toString: "$userId" }, count: { $sum: 1 } } },
+						])
+						.toArray(),
+				]);
+
+			for (const r of savingsCounts) countsByUser.savings.set(r._id, r.count);
+			for (const r of investmentCounts)
+				countsByUser.investments.set(r._id, r.count);
+			for (const r of auctionCounts) countsByUser.auctions.set(r._id, r.count);
+		}
+
+		const usersWithStats = users.map((user) => {
+			const key = user._id.toString();
+
+			// Financial totals
+			// Savings & investments still come from the user document (manual
+			// overrides via Edit financial data stay intact). Loans come from
+			// the loans collection so they're always in sync with reality.
+			const totalSavings = user.savingsBalance || 0;
+			const totalInvestment = user.totalInvestment || 0;
+			const totalLoans = loanTotalsByUser.get(key) ?? 0;
+			const totalAuctions = user.totalAuctions || 0;
+
+			const savingsCount = countsByUser.savings.get(key) ?? 0;
+			const investmentsCount = countsByUser.investments.get(key) ?? 0;
+			const loansCount = 0; // not needed by the table; kept for shape parity
+			const auctionsCount = countsByUser.auctions.get(key) ?? 0;
+
+			let isMember = "none";
+			if (
+				user.membershipLevel === "basic" ||
+				user.membershipLevel === "premium"
+			) {
+				isMember = user.membershipStatus === "approved" ? "member" : "pending";
+			}
+
+			return {
+				...user,
+				totalSavings,
+				savingsBalance: totalSavings,
+				totalInvestment,
+				totalLoans,
+				totalAuctions,
+				isMember,
+				savingsCount,
+				investmentsCount,
+				loansCount,
+				auctionsCount,
+			};
+		});
 
 		return NextResponse.json({
 			status: "success",
@@ -196,12 +209,10 @@ export async function GET(request) {
 		console.error("GET /api/admin/customers error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error: " + error.message },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
-
-// ... rest of your POST function remains the same ...
 
 export async function POST(request) {
 	try {
@@ -211,7 +222,7 @@ export async function POST(request) {
 			console.error("Authentication error:", authResult.error);
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -221,7 +232,7 @@ export async function POST(request) {
 			console.error("Unauthorized access attempt:", token);
 			return NextResponse.json(
 				{ error: "Unauthorized. Admin access required." },
-				{ status: 403 }
+				{ status: 403 },
 			);
 		}
 
@@ -255,7 +266,7 @@ export async function POST(request) {
 		if (!firstName || !lastName || !email || !phone) {
 			return NextResponse.json(
 				{ error: "First name, last name, email, and phone are required" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -264,7 +275,7 @@ export async function POST(request) {
 		if (!emailRegex.test(email)) {
 			return NextResponse.json(
 				{ error: "Invalid email format" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -276,7 +287,7 @@ export async function POST(request) {
 		if (existingUserByEmail) {
 			return NextResponse.json(
 				{ error: "User with this email already exists" },
-				{ status: 409 }
+				{ status: 409 },
 			);
 		}
 
@@ -285,7 +296,7 @@ export async function POST(request) {
 		if (existingUserByPhone) {
 			return NextResponse.json(
 				{ error: "User with this phone number already exists" },
-				{ status: 409 }
+				{ status: 409 },
 			);
 		}
 
@@ -353,13 +364,13 @@ export async function POST(request) {
 					_id: result.insertedId,
 				},
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("POST /api/admin/customers error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }

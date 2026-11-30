@@ -1,4 +1,6 @@
-// app/api/admin/analytics/loans/route.js (Simplified)
+// app/api/admin/analytics/loans/route.js
+export const dynamic = "force-dynamic";
+
 import { connectToDatabase } from "@/lib/mongodb";
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
@@ -16,10 +18,8 @@ export async function GET(request) {
 
 		const { db } = await connectToDatabase();
 
-		// Get all loans first and process in JavaScript
 		const loans = await db.collection("loans").find({}).toArray();
 
-		// Process analytics in JavaScript instead of MongoDB aggregation
 		const analytics = processLoansAnalytics(loans);
 
 		return NextResponse.json({
@@ -30,21 +30,31 @@ export async function GET(request) {
 		console.error("Loan analytics error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
+}
+
+function parseDuration(raw) {
+	if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
+	const match = String(raw ?? "").match(/(\d+)/);
+	const n = match ? parseInt(match[1], 10) : NaN;
+	return Number.isFinite(n) && n > 0 ? n : DEFAULT_LOAN_DURATION;
 }
 
 function processLoansAnalytics(loans) {
 	const now = new Date();
 	const thirtyDaysAgo = new Date(now - 30 * 24 * 60 * 60 * 1000);
 
+	// Recent window is only used for the "recent" card, not the totals.
 	const recentLoans = loans.filter(
-		(loan) => new Date(loan.createdAt) >= thirtyDaysAgo
+		(loan) => loan.createdAt && new Date(loan.createdAt) >= thirtyDaysAgo,
 	);
 
+	// Summary spans ALL loans, not just the last 30 days.
 	const summary = {
-		total: recentLoans.length,
+		total: loans.length,
+		recentCount: recentLoans.length,
 		totalPrincipal: 0,
 		totalInterest: 0,
 		totalProcessingFees: 0,
@@ -60,42 +70,37 @@ function processLoansAnalytics(loans) {
 	const statusBreakdown = {};
 	const monthlyTrend = {};
 
-	recentLoans.forEach((loan) => {
-		// Parse duration
-		let duration = DEFAULT_LOAN_DURATION;
-		if (typeof loan.duration === "number") {
-			duration = loan.duration;
-		} else if (typeof loan.duration === "string") {
-			const match = loan.duration.match(/(\d+)/);
-			duration = match ? parseInt(match[1]) : DEFAULT_LOAN_DURATION;
-		}
+	for (const loan of loans) {
+		const duration = parseDuration(loan.duration);
 
-		// Parse loan amount
-		const loanAmount =
-			typeof loan.loanAmount === "number" ? loan.loanAmount : 0;
+		// loanAmount may be a string in some records — coerce.
+		const loanAmount = Number(loan.loanAmount) || 0;
 
-		// Calculate financials
+		const details = loan.loanDetails || {};
+
 		const processingFee =
-			loan.loanDetails?.processingFee || loanAmount * LOAN_PROCESSING_FEE_RATE;
-		const interestAmount =
-			loan.loanDetails?.interestAmount ||
-			loanAmount * LOAN_INTEREST_RATE * (duration / 12);
-		const totalLoanAmount =
-			loan.loanDetails?.totalLoanAmount || loanAmount + interestAmount;
-		const processingFeePaid = loan.loanDetails?.processingFeePaid || false;
+			Number(details.processingFee) || loanAmount * LOAN_PROCESSING_FEE_RATE;
 
-		// Update summary
+		const interestAmount =
+			Number(details.interestAmount) ||
+			loanAmount * LOAN_INTEREST_RATE * (duration / 12);
+
+		const totalLoanAmount =
+			Number(details.totalLoanAmount) || loanAmount + interestAmount;
+
+		const processingFeePaid = details.processingFeePaid === true;
+
 		summary.totalPrincipal += loanAmount;
 		summary.totalInterest += interestAmount;
 		summary.totalProcessingFees += processingFee;
 		summary.totalLoanAmount += totalLoanAmount;
+		summary.avgDuration += duration;
 
 		if (!processingFeePaid) {
 			summary.pendingProcessingFees += processingFee;
 			summary.unpaidFeeCount += 1;
 		}
 
-		// Update status breakdown
 		const status = loan.status || "unknown";
 		if (!statusBreakdown[status]) {
 			statusBreakdown[status] = { count: 0, totalAmount: 0 };
@@ -103,28 +108,29 @@ function processLoansAnalytics(loans) {
 		statusBreakdown[status].count += 1;
 		statusBreakdown[status].totalAmount += loanAmount;
 
-		// Update monthly trend
-		const loanDate = new Date(loan.createdAt);
-		const monthYear = `${loanDate.getFullYear()}-${loanDate.getMonth() + 1}`;
-		if (!monthlyTrend[monthYear]) {
-			monthlyTrend[monthYear] = {
-				loanCount: 0,
-				totalPrincipal: 0,
-				totalApproved: 0,
-				totalPending: 0,
-			};
+		if (loan.createdAt) {
+			const d = new Date(loan.createdAt);
+			const key = `${d.getFullYear()}-${d.getMonth() + 1}`;
+			if (!monthlyTrend[key]) {
+				monthlyTrend[key] = {
+					loanCount: 0,
+					totalPrincipal: 0,
+					totalApproved: 0,
+					totalPending: 0,
+				};
+			}
+			monthlyTrend[key].loanCount += 1;
+			monthlyTrend[key].totalPrincipal += loanAmount;
+			if (status === "approved") monthlyTrend[key].totalApproved += 1;
+			if (status === "pending") monthlyTrend[key].totalPending += 1;
 		}
-		monthlyTrend[monthYear].loanCount += 1;
-		monthlyTrend[monthYear].totalPrincipal += loanAmount;
-		if (status === "approved") monthlyTrend[monthYear].totalApproved += 1;
-		if (status === "pending") monthlyTrend[monthYear].totalPending += 1;
-	});
+	}
 
-	// Calculate averages
 	summary.avgLoanAmount =
-		recentLoans.length > 0 ? summary.totalPrincipal / recentLoans.length : 0;
+		loans.length > 0 ? summary.totalPrincipal / loans.length : 0;
+	summary.avgDuration =
+		loans.length > 0 ? summary.avgDuration / loans.length : 0;
 
-	// Calculate approval rate
 	const approved = statusBreakdown.approved?.count || 0;
 	const rejected = statusBreakdown.rejected?.count || 0;
 	summary.approvalRate =
@@ -132,7 +138,7 @@ function processLoansAnalytics(loans) {
 	summary.pendingCount = statusBreakdown.pending?.count || 0;
 
 	return {
-		period: "30d",
+		period: "all",
 		loans: Object.entries(statusBreakdown).map(([status, data]) => ({
 			_id: { status },
 			count: data.count,
@@ -143,10 +149,10 @@ function processLoansAnalytics(loans) {
 			count: data.count,
 			totalAmount: data.totalAmount,
 		})),
-		monthlyTrend: Object.entries(monthlyTrend).map(([monthYear, data]) => {
-			const [year, month] = monthYear.split("-");
+		monthlyTrend: Object.entries(monthlyTrend).map(([key, data]) => {
+			const [year, month] = key.split("-");
 			return {
-				_id: { year: parseInt(year), month: parseInt(month) },
+				_id: { year: parseInt(year, 10), month: parseInt(month, 10) },
 				...data,
 			};
 		}),
