@@ -71,7 +71,6 @@ export async function GET(request) {
 
 		// Collect ids once — used by every per-customer aggregation below
 		const userIdStrings = users.map((u) => u._id.toString());
-		const userIdObjects = users.map((u) => u._id);
 
 		// Compute every customer's loan total in one pass.
 		// Keyed by string so mixed string/ObjectId userIds both match.
