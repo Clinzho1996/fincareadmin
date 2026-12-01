@@ -15,27 +15,19 @@ import {
 } from "@tanstack/react-table";
 
 import Modal from "@/components/Modal";
-import TabCard from "@/components/TabCard";
-import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
 import { Input } from "@/components/ui/input";
 import {
-	Select,
-	SelectContent,
-	SelectItem,
-	SelectTrigger,
-	SelectValue,
-} from "@/components/ui/select";
-import {
-	Table,
-	TableBody,
-	TableCell,
-	TableHead,
-	TableHeader,
-	TableRow,
-} from "@/components/ui/table";
-import { IconEdit, IconPlus, IconTrash } from "@tabler/icons-react";
+	IconAlertCircle,
+	IconEdit,
+	IconLoader2,
+	IconPlus,
+	IconRefresh,
+	IconSearch,
+	IconTrash,
+	IconX,
+} from "@tabler/icons-react";
 import {
 	ChevronLeft,
 	ChevronRight,
@@ -47,6 +39,8 @@ import Image from "next/image";
 import React, { useEffect, useState } from "react";
 import { DateRange } from "react-day-picker";
 import { toast } from "react-toastify";
+
+/* ---------- Types ---------- */
 
 interface Investment {
 	_id: string;
@@ -60,27 +54,112 @@ interface Investment {
 	updatedAt: string;
 }
 
+/* ---------- Design tokens ---------- */
+
+const CARD = "rounded-2xl border border-slate-200 bg-white";
+
+const buttonBase =
+	"inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-50";
+
+const primaryButton = `${buttonBase} h-11 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
+const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
+const dangerButton = `${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red-50`;
+
+const inputClass =
+	"h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10";
+
+const TYPE_STYLES: Record<string, string> = {
+	fixed: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
+	flexible: "bg-sky-50 text-sky-700 ring-sky-600/20",
+};
+
+/* ---------- Small components ---------- */
+
+function TypePill({ type }: { type?: string }) {
+	const label = type ?? "unknown";
+	return (
+		<span
+			className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium capitalize ring-1 ring-inset ${
+				TYPE_STYLES[label] || "bg-slate-100 text-slate-600 ring-slate-500/20"
+			}`}>
+			<span
+				aria-hidden="true"
+				className="h-1.5 w-1.5 rounded-full bg-current"
+			/>
+			{label}
+		</span>
+	);
+}
+
+function ErrorBanner({
+	message,
+	onRetry,
+}: {
+	message: string;
+	onRetry: () => void;
+}) {
+	return (
+		<div
+			role="alert"
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			<IconAlertCircle size={18} aria-hidden="true" />
+			<p className="flex-1">{message}</p>
+			<button type="button" onClick={onRetry} className={secondaryButton}>
+				Try again
+			</button>
+		</div>
+	);
+}
+
+/* ---------- Helpers ---------- */
+
+const currencyFormatter = new Intl.NumberFormat("en-NG", {
+	style: "currency",
+	currency: "NGN",
+});
+
+const formatCurrency = (value: string | number) => {
+	const n = Number(value);
+	return Number.isFinite(n) ? currencyFormatter.format(n) : "—";
+};
+
+const formatDate = (value: string | Date) => {
+	if (!value) return "—";
+	const d = new Date(value);
+	if (Number.isNaN(d.getTime())) return "—";
+	return d.toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "short",
+		year: "numeric",
+	});
+};
+
+/* ---------- Page ---------- */
+
 export function RealEstateDataTable() {
 	const [isSending, setIsSending] = useState(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [editingInvestment, setEditingInvestment] = useState<Investment | null>(
-		null
+		null,
 	);
 
-	const [sorting, setSorting] = React.useState<SortingState>([]);
-	const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
-		[]
-	);
-	const [columnVisibility, setColumnVisibility] =
-		React.useState<VisibilityState>({});
+	const [sorting, setSorting] = useState<SortingState>([]);
+	const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
+	const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({});
 	const [rowSelection, setRowSelection] = useState<RowSelectionState>({});
-	const [selectedStatus, setSelectedStatus] = useState<string>("View All");
+	const [selectedStatus, setSelectedStatus] = useState("View All");
 	const [globalFilter, setGlobalFilter] = useState("");
 	const [isModalOpen, setModalOpen] = useState(false);
 	const [tableData, setTableData] = useState<Investment[]>([]);
 	const [dateRange, setDateRange] = useState<DateRange | undefined>(undefined);
 	const [previewImage, setPreviewImage] = useState<string | null>(null);
 	const [isLoading, setIsLoading] = useState(true);
+	const [loadError, setLoadError] = useState(false);
+
+	// Delete state
+	const [deleteTarget, setDeleteTarget] = useState<Investment | null>(null);
+	const [isBulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+	const [isDeleting, setIsDeleting] = useState(false);
 
 	// Form state
 	const [name, setName] = useState("");
@@ -90,33 +169,32 @@ export function RealEstateDataTable() {
 	const [maturityDate, setMaturityDate] = useState("");
 	const [imageFile, setImageFile] = useState<File | null>(null);
 
-	// Fetch investments from API
+	/* ---------- Fetch ---------- */
+
 	const fetchInvestments = async () => {
 		try {
 			setIsLoading(true);
+			setLoadError(false);
 			const session = await getSession();
 			const accessToken = session?.accessToken;
 
 			if (!accessToken) {
-				console.error("No access token found.");
 				toast.error("Authentication required");
 				return;
 			}
 
 			const response = await fetch("/api/admin/investments/real-estates", {
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { Authorization: `Bearer ${accessToken}` },
+				cache: "no-store",
 			});
 
-			if (!response.ok) {
-				throw new Error("Failed to fetch investments");
-			}
+			if (!response.ok) throw new Error("Failed to fetch investments");
 
 			const data = await response.json();
 			setTableData(data.investments || []);
 		} catch (error) {
 			console.error("Error fetching investments:", error);
+			setLoadError(true);
 			toast.error("Failed to load investments");
 		} finally {
 			setIsLoading(false);
@@ -127,127 +205,7 @@ export function RealEstateDataTable() {
 		fetchInvestments();
 	}, []);
 
-	const columns: ColumnDef<Investment>[] = [
-		{
-			id: "select",
-			header: ({ table }) => (
-				<Checkbox
-					checked={table.getIsAllPageRowsSelected()}
-					onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-					aria-label="Select all"
-				/>
-			),
-			cell: ({ row }) => (
-				<Checkbox
-					checked={row.getIsSelected()}
-					onCheckedChange={(value) => row.toggleSelected(!!value)}
-					aria-label="Select row"
-				/>
-			),
-			enableSorting: false,
-			enableHiding: false,
-		},
-		{
-			accessorKey: "name",
-			header: "Investment",
-			cell: ({ row }) => (
-				<div className="flex items-center gap-3">
-					<Image
-						src={row.original.image || "/images/default-investment.jpg"}
-						alt={row.original.name}
-						width="100"
-						height="100"
-						className="w-10 h-10 rounded-md object-cover"
-					/>
-					<span className="text-sm font-medium">{row.getValue("name")}</span>
-				</div>
-			),
-		},
-		{
-			accessorKey: "unitPrice",
-			header: "Unit Price",
-			cell: ({ row }) => (
-				<span className="text-sm">
-					₦{(row.getValue("unitPrice") as number).toLocaleString()}
-				</span>
-			),
-		},
-		{
-			accessorKey: "interestRate",
-			header: "Interest Rate",
-			cell: ({ row }) => (
-				<span className="text-sm">{row.getValue("interestRate")}%</span>
-			),
-		},
-		{
-			accessorKey: "type",
-			header: "Type",
-			cell: ({ row }) => {
-				const type = row.getValue("type");
-				let typeClass = "";
-				switch (type) {
-					case "fixed":
-						typeClass = "bg-green-100 text-green-800";
-						break;
-					case "flexible":
-						typeClass = "bg-blue-100 text-blue-800";
-						break;
-					default:
-						typeClass = "bg-gray-100 text-gray-800";
-				}
-				return (
-					<span className={`px-2 py-1 rounded-full text-xs ${typeClass}`}>
-						{String(row.getValue("type")).charAt(0).toUpperCase() +
-							String(row.getValue("type")).slice(1)}
-					</span>
-				);
-			},
-		},
-		{
-			accessorKey: "maturityDate",
-			header: "Maturity Date",
-			cell: ({ row }) => (
-				<span className="text-sm">
-					{new Date(row.getValue("maturityDate")).toLocaleDateString()}
-				</span>
-			),
-		},
-		{
-			accessorKey: "createdAt",
-			header: "Created At",
-			cell: ({ row }) => (
-				<span className="text-sm">
-					{new Date(row.getValue("createdAt")).toLocaleDateString()}
-				</span>
-			),
-		},
-		{
-			id: "actions",
-			header: "Actions",
-			cell: ({ row }) => {
-				const investment = row.original;
-
-				return (
-					<div className="flex space-x-2">
-						<Button
-							variant="outline"
-							size="sm"
-							onClick={() => handleEditInvestment(investment)}
-							className="h-8 w-8 p-0">
-							<IconEdit className="h-4 w-4" />
-						</Button>
-						<Button
-							variant="destructive"
-							size="sm"
-							onClick={() => handleDeleteInvestment(investment._id)}
-							className="h-8 w-8 p-0">
-							<IconTrash className="h-4 w-4" />
-						</Button>
-					</div>
-				);
-			},
-		},
-	];
+	/* ---------- Modal open/close ---------- */
 
 	const openModal = () => setModalOpen(true);
 	const closeModal = () => {
@@ -271,7 +229,7 @@ export function RealEstateDataTable() {
 		setInterestRate(investment.interestRate.toString());
 		setType(investment.type);
 		setMaturityDate(
-			new Date(investment.maturityDate).toISOString().split("T")[0]
+			new Date(investment.maturityDate).toISOString().split("T")[0],
 		);
 		setPreviewImage(investment.image || null);
 		setModalOpen(true);
@@ -282,12 +240,12 @@ export function RealEstateDataTable() {
 		if (file) {
 			setImageFile(file);
 			const reader = new FileReader();
-			reader.onloadend = () => {
-				setPreviewImage(reader.result as string);
-			};
+			reader.onloadend = () => setPreviewImage(reader.result as string);
 			reader.readAsDataURL(file);
 		}
 	};
+
+	/* ---------- Create / update ---------- */
 
 	const handleAddInvestment = async () => {
 		if (!name || !unitPrice || !interestRate || !type || !maturityDate) {
@@ -301,12 +259,10 @@ export function RealEstateDataTable() {
 			const accessToken = session?.accessToken;
 
 			if (!accessToken) {
-				console.error("No access token found.");
 				toast.error("Authentication required");
 				return;
 			}
 
-			// Prepare form data for image upload
 			const formData = new FormData();
 			formData.append("name", name);
 			formData.append("unitPrice", unitPrice);
@@ -314,23 +270,15 @@ export function RealEstateDataTable() {
 			formData.append("type", "real-estate");
 			formData.append("maturityDate", maturityDate);
 
-			if (imageFile) {
-				formData.append("image", imageFile);
-			}
-
-			// ✅ include _id if editing
+			if (imageFile) formData.append("image", imageFile);
 			if (isEditing && editingInvestment?._id) {
 				formData.append("id", editingInvestment._id);
 			}
 
-			const url = "/api/admin/investments/real-estates";
 			const method = isEditing ? "PUT" : "POST";
-
-			const response = await fetch(url, {
+			const response = await fetch("/api/admin/investments/real-estates", {
 				method,
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { Authorization: `Bearer ${accessToken}` },
 				body: formData,
 			});
 
@@ -339,21 +287,20 @@ export function RealEstateDataTable() {
 			if (!response.ok) {
 				toast.error(
 					data.error ||
-						`Failed to ${isEditing ? "update" : "create"} investment`
+						`Failed to ${isEditing ? "update" : "create"} investment`,
 				);
 				return;
 			}
 
-			// Refresh the investments list
-			fetchInvestments();
 			toast.success(
-				`Investment ${isEditing ? "updated" : "created"} successfully!`
+				`Investment ${isEditing ? "updated" : "created"} successfully!`,
 			);
+			await fetchInvestments();
 			closeModal();
 		} catch (error) {
 			console.error(
 				`Error ${isEditing ? "updating" : "creating"} investment:`,
-				error
+				error,
 			);
 			toast.error("Something went wrong. Try again.");
 		} finally {
@@ -361,125 +308,230 @@ export function RealEstateDataTable() {
 		}
 	};
 
-	const handleDeleteInvestment = async (investmentId: string) => {
-		if (!confirm("Are you sure you want to delete this investment?")) {
-			return;
-		}
+	/* ---------- Delete ---------- */
+
+	const requestDeleteInvestment = (investment: Investment) => {
+		setDeleteTarget(investment);
+	};
+
+	const confirmDeleteInvestment = async () => {
+		if (!deleteTarget) return;
 
 		try {
+			setIsDeleting(true);
 			const session = await getSession();
 			const accessToken = session?.accessToken;
-
 			if (!accessToken) {
-				console.error("No access token found.");
 				toast.error("Authentication required");
 				return;
 			}
 
 			const response = await fetch(
-				`/api/admin/investments/real-estates?id=${investmentId}`,
+				`/api/admin/investments/real-estates?id=${deleteTarget._id}`,
 				{
 					method: "DELETE",
-					headers: {
-						Authorization: `Bearer ${accessToken}`,
-					},
-				}
+					headers: { Authorization: `Bearer ${accessToken}` },
+				},
 			);
 
-			if (!response.ok) {
-				throw new Error("Failed to delete investment");
-			}
+			if (!response.ok) throw new Error("Failed to delete investment");
 
-			// Refresh the investments list
-			fetchInvestments();
+			setTableData((prev) =>
+				prev.filter((item) => item._id !== deleteTarget._id),
+			);
 			toast.success("Investment deleted successfully!");
+			setDeleteTarget(null);
 		} catch (error) {
 			console.error("Error deleting investment:", error);
 			toast.error("Failed to delete investment");
+		} finally {
+			setIsDeleting(false);
 		}
 	};
 
-	const bulkDeleteInvestments = async () => {
-		const selectedIds = Object.keys(rowSelection).map(
-			(index) => tableData[parseInt(index)]._id
-		);
-
-		if (selectedIds.length === 0) {
+	const requestBulkDelete = () => {
+		if (Object.keys(rowSelection).length === 0) {
 			toast.warn("No investments selected for deletion.");
 			return;
 		}
+		setBulkDeleteOpen(true);
+	};
 
-		if (
-			!confirm(
-				`Are you sure you want to delete ${selectedIds.length} selected investments?`
-			)
-		) {
-			return;
-		}
+	const confirmBulkDelete = async () => {
+		const selectedIds = Object.keys(rowSelection).map(
+			(index) => tableData[parseInt(index)]._id,
+		);
 
 		try {
+			setIsDeleting(true);
 			const session = await getSession();
 			const accessToken = session?.accessToken;
-
 			if (!accessToken) {
-				console.error("No access token found.");
 				toast.error("Authentication required");
 				return;
 			}
 
-			// Delete each selected investment
 			for (const id of selectedIds) {
 				const response = await fetch(
 					`/api/admin/investments/real-estates?id=${id}`,
 					{
 						method: "DELETE",
-						headers: {
-							Authorization: `Bearer ${accessToken}`,
-						},
-					}
+						headers: { Authorization: `Bearer ${accessToken}` },
+					},
 				);
-
-				if (!response.ok) {
-					throw new Error(`Failed to delete investment ${id}`);
-				}
+				if (!response.ok) throw new Error(`Failed to delete ${id}`);
 			}
 
-			// Refresh the investments list
-			fetchInvestments();
+			setTableData((prev) =>
+				prev.filter((item) => !selectedIds.includes(item._id)),
+			);
 			setRowSelection({});
 			toast.success("Selected investments deleted successfully!");
+			setBulkDeleteOpen(false);
 		} catch (error) {
 			console.error("Error deleting investments:", error);
 			toast.error("Failed to delete investments");
+		} finally {
+			setIsDeleting(false);
 		}
 	};
 
+	/* ---------- Filters (unchanged) ---------- */
+
 	const filterDataByDateRange = () => {
 		if (!dateRange?.from || !dateRange?.to) {
-			fetchInvestments(); // Reset to all investments
+			fetchInvestments();
 			return;
 		}
-
-		const filteredData = tableData.filter((item) => {
+		const filtered = tableData.filter((item) => {
 			const maturityDate = new Date(item.maturityDate);
 			return maturityDate >= dateRange.from! && maturityDate <= dateRange.to!;
 		});
-
-		setTableData(filteredData);
+		setTableData(filtered);
 	};
 
 	const handleStatusFilter = (status: string) => {
 		setSelectedStatus(status);
-
-		if (status === "View All") {
-			fetchInvestments(); // Reset to all investments
-		} else {
-			const filteredData = tableData.filter(
-				(item) => item.type.toLowerCase() === status.toLowerCase()
+		if (status === "View All") fetchInvestments();
+		else {
+			const filtered = tableData.filter(
+				(item) => item.type.toLowerCase() === status.toLowerCase(),
 			);
-			setTableData(filteredData);
+			setTableData(filtered);
 		}
 	};
+
+	/* ---------- Columns ---------- */
+
+	const columns: ColumnDef<Investment>[] = [
+		{
+			id: "select",
+			header: ({ table }) => (
+				<Checkbox
+					checked={table.getIsAllPageRowsSelected()}
+					onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+					aria-label="Select all"
+					className="check"
+				/>
+			),
+			cell: ({ row }) => (
+				<Checkbox
+					checked={row.getIsSelected()}
+					onCheckedChange={(value) => row.toggleSelected(!!value)}
+					aria-label="Select row"
+					className="check"
+				/>
+			),
+			enableSorting: false,
+			enableHiding: false,
+		},
+		{
+			accessorKey: "name",
+			header: "Investment",
+			cell: ({ row }) => (
+				<div className="flex items-center gap-3">
+					<Image
+						src={row.original.image || "/images/default-investment.jpg"}
+						alt={row.original.name}
+						width={40}
+						height={40}
+						className="h-10 w-10 rounded-lg object-cover"
+					/>
+					<span className="text-sm font-medium text-slate-900">
+						{row.getValue("name")}
+					</span>
+				</div>
+			),
+		},
+		{
+			accessorKey: "unitPrice",
+			header: "Unit price",
+			cell: ({ row }) => (
+				<span className="text-sm tabular-nums text-slate-700">
+					{formatCurrency(row.getValue("unitPrice"))}
+				</span>
+			),
+		},
+		{
+			accessorKey: "interestRate",
+			header: "Interest rate",
+			cell: ({ row }) => (
+				<span className="text-sm tabular-nums text-slate-700">
+					{row.getValue("interestRate")}%
+				</span>
+			),
+		},
+		{
+			accessorKey: "type",
+			header: "Type",
+			cell: ({ row }) => <TypePill type={row.getValue("type")} />,
+		},
+		{
+			accessorKey: "maturityDate",
+			header: "Maturity date",
+			cell: ({ row }) => (
+				<span className="whitespace-nowrap text-xs text-slate-500">
+					{formatDate(row.getValue("maturityDate"))}
+				</span>
+			),
+		},
+		{
+			accessorKey: "createdAt",
+			header: "Created",
+			cell: ({ row }) => (
+				<span className="whitespace-nowrap text-xs text-slate-500">
+					{formatDate(row.getValue("createdAt"))}
+				</span>
+			),
+		},
+		{
+			id: "actions",
+			header: () => <span className="sr-only">Actions</span>,
+			cell: ({ row }) => {
+				const investment = row.original;
+				return (
+					<div className="flex justify-end gap-2">
+						<button
+							type="button"
+							aria-label={`Edit ${investment.name}`}
+							onClick={() => handleEditInvestment(investment)}
+							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50">
+							<IconEdit size={16} />
+						</button>
+						<button
+							type="button"
+							aria-label={`Delete ${investment.name}`}
+							onClick={() => requestDeleteInvestment(investment)}
+							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50">
+							<IconTrash size={16} />
+						</button>
+					</div>
+				);
+			},
+		},
+	];
+
+	/* ---------- Table ---------- */
 
 	const table = useReactTable({
 		data: tableData,
@@ -502,41 +554,52 @@ export function RealEstateDataTable() {
 		},
 	});
 
-	if (isLoading) {
+	const selectedCount = table.getFilteredSelectedRowModel().rows.length;
+	const filteredCount = table.getFilteredRowModel().rows.length;
+
+	/* ---------- Loading ---------- */
+
+	if (isLoading && tableData.length === 0) {
 		return (
-			<div className="rounded-lg border-[1px] py-0">
-				<div className="p-8 text-center">Loading investments...</div>
+			<div className={CARD}>
+				<div className="flex h-64 items-center justify-center">
+					<IconLoader2 className="animate-spin text-[#126aa1]" />
+					<span className="sr-only">Loading investments</span>
+				</div>
 			</div>
 		);
 	}
 
+	/* ---------- Render ---------- */
+
 	return (
-		<div className="rounded-lg border-[1px] py-0">
-			<Modal
-				isOpen={isModalOpen}
-				onClose={closeModal}
-				title={isEditing ? "Edit Investment Plan" : "Add Investment Plan"}>
-				<div className="bg-white p-0 rounded-lg w-[600px] transition-transform ease-in-out form">
-					<div className="mt-3 border-t-[1px] border-[#E2E4E9] pt-2">
-						<div className="flex flex-col gap-4 mt-4">
+		<div className={CARD}>
+			{/* Create / edit modal */}
+			{isModalOpen && (
+				<Modal
+					isOpen
+					onClose={closeModal}
+					title={isEditing ? "Edit investment plan" : "Add investment plan"}>
+					<div className="max-h-[75vh] w-full overflow-y-auto px-1 pt-2 font-inter md:w-[520px]">
+						<div className="space-y-4">
 							<div>
-								<p className="text-xs text-primary-6 mb-2">Investment Image</p>
-								<div className="flex items-center gap-4">
+								<label className="mb-1.5 block text-sm font-medium text-slate-700">
+									Investment image
+								</label>
+								<div className="flex items-center gap-3">
 									{previewImage ? (
 										<img
 											src={previewImage}
 											alt="Preview"
-											className="w-20 h-20 rounded-md object-cover"
+											className="h-20 w-20 rounded-lg border border-slate-200 object-cover"
 										/>
 									) : (
-										<div className="w-20 h-20 rounded-md bg-gray-100 flex items-center justify-center">
-											<span className="text-xs text-gray-400">No image</span>
+										<div className="flex h-20 w-20 items-center justify-center rounded-lg border border-slate-200 bg-slate-50">
+											<span className="text-xs text-slate-400">No image</span>
 										</div>
 									)}
 									<label className="cursor-pointer">
-										<span className="text-xs bg-primary-1 text-white px-3 py-2 rounded">
-											Upload Image
-										</span>
+										<span className={secondaryButton}>Upload image</span>
 										<input
 											type="file"
 											className="hidden"
@@ -548,33 +611,48 @@ export function RealEstateDataTable() {
 							</div>
 
 							<div>
-								<p className="text-xs text-primary-6">Investment Name</p>
+								<label
+									htmlFor="inv-name"
+									className="mb-1.5 block text-sm font-medium text-slate-700">
+									Investment name
+								</label>
 								<Input
+									id="inv-name"
 									type="text"
 									placeholder="Enter investment name"
-									className="focus:border-none mt-2"
+									className={inputClass}
 									value={name}
 									onChange={(e) => setName(e.target.value)}
 								/>
 							</div>
 
-							<div className="grid grid-cols-2 gap-4">
+							<div className="grid grid-cols-2 gap-3">
 								<div>
-									<p className="text-xs text-primary-6">Unit Price (₦)</p>
+									<label
+										htmlFor="inv-price"
+										className="mb-1.5 block text-sm font-medium text-slate-700">
+										Unit price (₦)
+									</label>
 									<Input
+										id="inv-price"
 										type="number"
-										placeholder="Enter unit price"
-										className="focus:border-none mt-2"
+										placeholder="0"
+										className={inputClass}
 										value={unitPrice}
 										onChange={(e) => setUnitPrice(e.target.value)}
 									/>
 								</div>
 								<div>
-									<p className="text-xs text-primary-6">Interest Rate (%)</p>
+									<label
+										htmlFor="inv-rate"
+										className="mb-1.5 block text-sm font-medium text-slate-700">
+										Interest rate (%)
+									</label>
 									<Input
+										id="inv-rate"
 										type="number"
-										placeholder="Enter interest rate"
-										className="focus:border-none mt-2"
+										placeholder="0"
+										className={inputClass}
 										value={interestRate}
 										onChange={(e) => setInterestRate(e.target.value)}
 									/>
@@ -582,190 +660,376 @@ export function RealEstateDataTable() {
 							</div>
 
 							<div>
-								<p className="text-xs text-primary-6">Maturity Date</p>
+								<label
+									htmlFor="inv-maturity"
+									className="mb-1.5 block text-sm font-medium text-slate-700">
+									Maturity date
+								</label>
 								<Input
+									id="inv-maturity"
 									type="date"
-									className="focus:border-none mt-2"
+									className={inputClass}
 									value={maturityDate}
 									onChange={(e) => setMaturityDate(e.target.value)}
 								/>
 							</div>
 						</div>
 
-						<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
-						<div className="flex flex-row justify-end items-center gap-3 font-inter">
-							<Button
-								className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
-								onClick={closeModal}>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<button
+								type="button"
+								onClick={closeModal}
+								disabled={isSending}
+								className={secondaryButton}>
 								Cancel
-							</Button>
-							<Button
-								className="bg-primary-1 text-white font-inter text-xs"
+							</button>
+							<button
+								type="button"
 								onClick={handleAddInvestment}
-								disabled={isSending}>
+								disabled={isSending}
+								className={primaryButton}>
+								{isSending && (
+									<IconLoader2 size={16} className="animate-spin" />
+								)}
 								{isSending
 									? isEditing
-										? "Updating..."
-										: "Adding..."
+										? "Updating…"
+										: "Adding…"
 									: isEditing
-									? "Update Investment"
-									: "Add Investment"}
-							</Button>
+										? "Update investment"
+										: "Add investment"}
+							</button>
 						</div>
 					</div>
-				</div>
-			</Modal>
+				</Modal>
+			)}
 
-			<div
-				className="bg-white flex flex-row border-b-[1px] border-[#E2E4E9] justify-between items-center p-3"
-				style={{
-					borderTopLeftRadius: "0.5rem",
-					borderTopRightRadius: "0.5rem",
-				}}>
-				<div className="flex flex-row justify-start items-center gap-3">
-					<TabCard
-						title="Total Investments"
-						value={tableData.length}
-						icon="/images/salesicon.png"
-					/>
+			{/* Single delete confirmation */}
+			{deleteTarget && (
+				<Modal
+					isOpen
+					onClose={() => {
+						if (!isDeleting) setDeleteTarget(null);
+					}}
+					title="Delete investment">
+					<div className="w-full pt-2 font-inter md:w-[420px]">
+						<p className="text-sm text-slate-700">
+							Delete{" "}
+							<span className="font-medium text-slate-900">
+								{deleteTarget.name}
+							</span>
+							? This can&apos;t be undone.
+						</p>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<button
+								type="button"
+								onClick={() => setDeleteTarget(null)}
+								disabled={isDeleting}
+								className={secondaryButton}>
+								Cancel
+							</button>
+							<button
+								type="button"
+								onClick={confirmDeleteInvestment}
+								disabled={isDeleting}
+								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								{isDeleting && (
+									<IconLoader2 size={16} className="animate-spin" />
+								)}
+								{isDeleting ? "Please wait…" : "Delete investment"}
+							</button>
+						</div>
+					</div>
+				</Modal>
+			)}
+
+			{/* Bulk delete confirmation */}
+			{isBulkDeleteOpen && (
+				<Modal
+					isOpen
+					onClose={() => {
+						if (!isDeleting) setBulkDeleteOpen(false);
+					}}
+					title="Delete selected investments">
+					<div className="w-full pt-2 font-inter md:w-[420px]">
+						<p className="text-sm text-slate-700">
+							Delete{" "}
+							<span className="font-medium text-slate-900">
+								{Object.keys(rowSelection).length}
+							</span>{" "}
+							selected investment
+							{Object.keys(rowSelection).length === 1 ? "" : "s"}? This
+							can&apos;t be undone.
+						</p>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<button
+								type="button"
+								onClick={() => setBulkDeleteOpen(false)}
+								disabled={isDeleting}
+								className={secondaryButton}>
+								Cancel
+							</button>
+							<button
+								type="button"
+								onClick={confirmBulkDelete}
+								disabled={isDeleting}
+								className={`${buttonBase} h-10 bg-red-600 px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								{isDeleting && (
+									<IconLoader2 size={16} className="animate-spin" />
+								)}
+								{isDeleting ? "Please wait…" : "Delete investments"}
+							</button>
+						</div>
+					</div>
+				</Modal>
+			)}
+
+			{/* Header + add action */}
+			<div className="flex flex-col gap-3 border-b border-slate-200 p-4 lg:flex-row lg:items-center">
+				<div>
+					<h2 className="text-base font-semibold text-slate-900">
+						Real estate investments
+					</h2>
+					<p className="mt-0.5 text-sm text-slate-500">
+						{tableData.length} investment
+						{tableData.length === 1 ? "" : "s"} total
+					</p>
 				</div>
-				<div className="flex flex-row justify-start items-center gap-3 font-inter">
-					<Button
-						className="bg-primary-1 text-white font-inter"
-						onClick={openModal}>
-						<IconPlus /> Add Investment
-					</Button>
+
+				<div className="flex flex-wrap items-center gap-2 lg:ml-auto">
+					<button onClick={openModal} className={primaryButton}>
+						<IconPlus size={16} aria-hidden="true" />
+						Add investment
+					</button>
 				</div>
 			</div>
 
-			<div className="p-3 flex flex-row justify-between border-b-[1px] border-[#E2E4E9] bg-white items-center gap-20 max-w-full">
-				<div className="p-3 flex flex-row justify-start items-center gap-3 w-full">
-					<Input
+			{/* Toolbar */}
+			<div className="flex flex-col gap-3 border-b border-slate-200 p-4 lg:flex-row lg:items-center">
+				<div className="flex h-11 w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10 sm:w-72">
+					<IconSearch
+						size={18}
+						aria-hidden="true"
+						className="shrink-0 text-slate-400"
+					/>
+					<input
+						type="text"
+						aria-label="Search investments"
 						placeholder="Search investments..."
 						value={globalFilter}
 						onChange={(e) => setGlobalFilter(e.target.value)}
-						className="focus:border-none bg-[#F9FAFB]"
+						className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 					/>
-					<Button
-						className="border-[#E8E8E8] border-[1px] bg-white"
-						onClick={bulkDeleteInvestments}
-						disabled={Object.keys(rowSelection).length === 0}>
-						<IconTrash /> Delete Selected
-					</Button>
+					{globalFilter && (
+						<button
+							type="button"
+							aria-label="Clear search"
+							onClick={() => setGlobalFilter("")}
+							className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200 hover:text-slate-700">
+							<IconX size={15} />
+						</button>
+					)}
+				</div>
+
+				<div className="flex flex-wrap items-center gap-2 lg:ml-auto">
 					<div className="w-[250px]">
-						<DateRangePicker dateRange={dateRange} onSelect={setDateRange} />
+						<DateRangePicker
+							dateRange={dateRange}
+							onSelect={(range) => {
+								setDateRange(range);
+								filterDataByDateRange();
+							}}
+						/>
 					</div>
+
+					<button
+						type="button"
+						onClick={requestBulkDelete}
+						disabled={Object.keys(rowSelection).length === 0}
+						className={dangerButton}>
+						<IconTrash size={16} aria-hidden="true" />
+						Delete selected
+						{selectedCount > 0 && ` (${selectedCount})`}
+					</button>
+
+					<button
+						type="button"
+						onClick={fetchInvestments}
+						className={secondaryButton}>
+						<IconRefresh
+							size={16}
+							aria-hidden="true"
+							className={isLoading ? "animate-spin" : ""}
+						/>
+						Refresh
+					</button>
 				</div>
 			</div>
 
-			<Table>
-				<TableHeader>
-					{table.getHeaderGroups().map((headerGroup) => (
-						<TableRow key={headerGroup.id} className="bg-primary-3">
-							{headerGroup.headers.map((header) => {
-								return (
-									<TableHead key={header.id} className="bg-primary-3 text-xs">
-										{header.isPlaceholder
-											? null
-											: flexRender(
-													header.column.columnDef.header,
-													header.getContext()
-											  )}
-									</TableHead>
-								);
-							})}
-						</TableRow>
-					))}
-				</TableHeader>
-				<TableBody className="bg-white">
-					{table.getRowModel().rows?.length ? (
-						table.getRowModel().rows.map((row) => (
-							<TableRow
-								key={row.id}
-								data-state={row.getIsSelected() && "selected"}>
-								{row.getVisibleCells().map((cell) => (
-									<TableCell key={cell.id}>
-										{flexRender(cell.column.columnDef.cell, cell.getContext())}
-									</TableCell>
-								))}
-							</TableRow>
-						))
-					) : (
-						<TableRow>
-							<TableCell
-								colSpan={columns.length}
-								className="h-24 text-left text-xs text-primary-6">
-								No investment plans found.
-							</TableCell>
-						</TableRow>
-					)}
-				</TableBody>
-			</Table>
-
-			<div className="flex items-center justify-between bg-white rounded-lg py-3 px-2 border-t-[1px] border-gray-300 mt-2">
-				<div className="flex-1 text-xs text-primary-6 text-muted-foreground">
-					{table.getFilteredSelectedRowModel().rows.length} of{" "}
-					{table.getFilteredRowModel().rows.length} row(s) selected.
+			{loadError && (
+				<div className="p-4">
+					<ErrorBanner
+						message="Couldn't load investments."
+						onRetry={fetchInvestments}
+					/>
 				</div>
-				<div className="flex items-center space-x-10 lg:space-x-10 gap-3">
-					<div className="flex items-center space-x-4 gap-2">
-						<p className="text-xs text-primary-6 font-medium">Rows per page</p>
-						<Select
-							value={`${table.getState().pagination.pageSize}`}
-							onValueChange={(value) => {
-								table.setPageSize(Number(value));
-							}}>
-							<SelectTrigger className="h-8 w-[70px] bg-white z-10">
-								<SelectValue
-									placeholder={table.getState().pagination.pageSize}
-								/>
-							</SelectTrigger>
-							<SelectContent side="top" className="bg-white">
-								{[5, 10, 20, 30, 40, 50].map((pageSize) => (
-									<SelectItem key={pageSize} value={`${pageSize}`}>
-										{pageSize}
-									</SelectItem>
+			)}
+
+			{/* Table */}
+			<div className="overflow-x-auto p-4">
+				<div className="overflow-hidden rounded-xl border border-slate-200">
+					<table className="w-full text-sm">
+						<thead className="bg-slate-50 text-xs text-slate-500">
+							{table.getHeaderGroups().map((headerGroup) => (
+								<tr key={headerGroup.id}>
+									{headerGroup.headers.map((header) => (
+										<th
+											key={header.id}
+											scope="col"
+											className={`whitespace-nowrap px-4 py-3 font-medium ${
+												header.id === "actions" ? "text-right" : "text-left"
+											}`}>
+											{header.isPlaceholder
+												? null
+												: flexRender(
+														header.column.columnDef.header,
+														header.getContext(),
+													)}
+										</th>
+									))}
+								</tr>
+							))}
+						</thead>
+						<tbody className="divide-y divide-slate-100">
+							{isLoading ? (
+								Array.from({ length: 5 }).map((_, i) => (
+									<tr key={i}>
+										{columns.map((_, j) => (
+											<td key={j} className="px-4 py-3">
+												<div className="h-4 w-3/4 animate-pulse rounded bg-slate-100 motion-reduce:animate-none" />
+											</td>
+										))}
+									</tr>
+								))
+							) : table.getRowModel().rows.length === 0 ? (
+								<tr>
+									<td colSpan={columns.length} className="h-40 text-center">
+										<p className="text-sm font-medium text-slate-900">
+											No investment plans
+										</p>
+										<p className="mt-1 text-sm text-slate-500">
+											Add your first investment to get started.
+										</p>
+									</td>
+								</tr>
+							) : (
+								table.getRowModel().rows.map((row) => (
+									<tr
+										key={row.id}
+										data-state={row.getIsSelected() ? "selected" : undefined}
+										className="hover:bg-slate-50 data-[state=selected]:bg-sky-50">
+										{row.getVisibleCells().map((cell) => (
+											<td key={cell.id} className="px-4 py-3">
+												{flexRender(
+													cell.column.columnDef.cell,
+													cell.getContext(),
+												)}
+											</td>
+										))}
+									</tr>
+								))
+							)}
+						</tbody>
+					</table>
+				</div>
+
+				{/* Pagination */}
+				<div className="mt-4 flex flex-col items-center gap-3 text-sm text-slate-600 sm:flex-row sm:justify-between">
+					<p aria-live="polite">
+						{filteredCount ? (
+							<>
+								Showing{" "}
+								<span className="font-semibold text-slate-900">
+									{table.getState().pagination.pageIndex *
+										table.getState().pagination.pageSize +
+										1}
+									–
+									{Math.min(
+										(table.getState().pagination.pageIndex + 1) *
+											table.getState().pagination.pageSize,
+										filteredCount,
+									)}
+								</span>{" "}
+								of{" "}
+								<span className="font-semibold text-slate-900">
+									{filteredCount}
+								</span>
+							</>
+						) : (
+							"Showing 0 investments"
+						)}
+						{selectedCount > 0 && ` (${selectedCount} selected)`}
+					</p>
+
+					<div className="flex items-center gap-3">
+						<label className="flex items-center gap-2">
+							Rows per page
+							<select
+								value={table.getState().pagination.pageSize}
+								onChange={(e) => table.setPageSize(Number(e.target.value))}
+								className="h-9 w-[84px] cursor-pointer rounded-lg border border-slate-200 bg-white px-2 text-sm font-medium text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#126aa1]">
+								{[5, 10, 20, 30, 40, 50].map((size) => (
+									<option key={size} value={size}>
+										{size}
+									</option>
 								))}
-							</SelectContent>
-						</Select>
-					</div>
-					<div className="flex w-[100px] items-center justify-center font-medium text-xs text-primary-6">
-						{table.getState().pagination.pageIndex + 1} of{" "}
-						{table.getPageCount()} pages
-					</div>
-					<div className="flex items-center space-x-5 gap-2">
-						<Button
-							variant="outline"
-							className="hidden h-8 w-8 p-0 lg:flex"
-							onClick={() => table.setPageIndex(0)}
-							disabled={!table.getCanPreviousPage()}>
-							<span className="sr-only">Go to first page</span>
-							<ChevronsLeft />
-						</Button>
-						<Button
-							variant="outline"
-							className="h-8 w-8 p-0"
-							onClick={() => table.previousPage()}
-							disabled={!table.getCanPreviousPage()}>
-							<span className="sr-only">Go to previous page</span>
-							<ChevronLeft />
-						</Button>
-						<Button
-							variant="outline"
-							className="h-8 w-8 p-0"
-							onClick={() => table.nextPage()}
-							disabled={!table.getCanNextPage()}>
-							<span className="sr-only">Go to next page</span>
-							<ChevronRight />
-						</Button>
-						<Button
-							variant="outline"
-							className="hidden h-8 w-8 p-0 lg:flex"
-							onClick={() => table.setPageIndex(table.getPageCount() - 1)}
-							disabled={!table.getCanNextPage()}>
-							<span className="sr-only">Go to last page</span>
-							<ChevronsRight />
-						</Button>
+							</select>
+						</label>
+
+						<nav aria-label="Pagination" className="flex items-center gap-1.5">
+							<button
+								type="button"
+								aria-label="First page"
+								onClick={() => table.setPageIndex(0)}
+								disabled={!table.getCanPreviousPage()}
+								className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-40">
+								<ChevronsLeft size={16} />
+							</button>
+							<button
+								type="button"
+								aria-label="Previous page"
+								onClick={() => table.previousPage()}
+								disabled={!table.getCanPreviousPage()}
+								className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-40">
+								<ChevronLeft size={16} />
+							</button>
+							<span className="px-2 text-xs tabular-nums text-slate-500">
+								Page{" "}
+								<span className="font-semibold text-slate-900">
+									{table.getState().pagination.pageIndex + 1}
+								</span>{" "}
+								of{" "}
+								<span className="font-semibold text-slate-900">
+									{Math.max(table.getPageCount(), 1)}
+								</span>
+							</span>
+							<button
+								type="button"
+								aria-label="Next page"
+								onClick={() => table.nextPage()}
+								disabled={!table.getCanNextPage()}
+								className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-40">
+								<ChevronRight size={16} />
+							</button>
+							<button
+								type="button"
+								aria-label="Last page"
+								onClick={() => table.setPageIndex(table.getPageCount() - 1)}
+								disabled={!table.getCanNextPage()}
+								className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 enabled:hover:bg-slate-50 disabled:opacity-40">
+								<ChevronsRight size={16} />
+							</button>
+						</nav>
 					</div>
 				</div>
 			</div>
