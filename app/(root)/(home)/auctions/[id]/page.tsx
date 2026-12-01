@@ -81,7 +81,6 @@ const cardClass = "rounded-2xl border border-slate-200 bg-white";
 const buttonBase =
 	"inline-flex items-center justify-center gap-1.5 rounded-lg text-sm font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1] disabled:cursor-not-allowed disabled:opacity-50";
 
-const primaryButton = `${buttonBase} h-10 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
 const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
 const successButton = `${buttonBase} h-9 bg-emerald-700 px-3 text-white enabled:hover:bg-emerald-800`;
 
