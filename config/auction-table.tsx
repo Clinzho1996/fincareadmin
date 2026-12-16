@@ -47,6 +47,19 @@ interface AuctionDataTableProps<TData, TValue> {
 	data: TData[];
 }
 
+/* ---------- Permissions (client-side hints; server still enforces) ---------- */
+
+const MANAGER_ROLES = ["super_admin", "director", "admin"];
+const CREATOR_ROLES = ["super_admin", "admin"];
+
+function roleCanManage(role?: string) {
+	return Boolean(role && MANAGER_ROLES.includes(role));
+}
+
+function roleCanCreate(role?: string) {
+	return Boolean(role && CREATOR_ROLES.includes(role));
+}
+
 /* ---------- CSV export ---------- */
 
 const csvEscape = (value: unknown): string => {
@@ -102,7 +115,9 @@ export function AuctionDataTable<TData, TValue>({
 	data,
 }: AuctionDataTableProps<TData, TValue>) {
 	const { data: session } = useSession();
-	const accessToken = session?.accessToken;
+	const role = (session?.user as { role?: string } | undefined)?.role;
+	const canCreate = roleCanCreate(role);
+	const canManage = roleCanManage(role);
 
 	const [sorting, setSorting] = useState<SortingState>([]);
 	const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([]);
@@ -143,19 +158,19 @@ export function AuctionDataTable<TData, TValue>({
 	};
 
 	const fetchAuctions = async () => {
-		if (!accessToken) return;
-
 		try {
 			setIsLoading(true);
 			const response = await fetch("/api/admin/auctions", {
-				headers: {
-					Authorization: `Bearer ${accessToken}`,
-				},
+				cache: "no-store",
 			});
+			const result = await response.json().catch(() => null);
 
-			const result = await response.json();
+			if (!response.ok) {
+				toast.error(result?.error || "Failed to fetch auctions.");
+				return;
+			}
 
-			if (result.auctions) {
+			if (result?.auctions) {
 				setTableData(result.auctions);
 			}
 		} catch (error) {
@@ -167,8 +182,8 @@ export function AuctionDataTable<TData, TValue>({
 	};
 
 	const handleCreateAuction = async () => {
-		if (!accessToken) {
-			toast.error("Authentication required");
+		if (!canCreate) {
+			toast.error("You don't have permission to create auctions.");
 			return;
 		}
 
@@ -191,10 +206,7 @@ export function AuctionDataTable<TData, TValue>({
 		try {
 			const response = await fetch("/api/admin/auctions", {
 				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					name: formData.name,
 					amount: parseFloat(formData.amount),
@@ -209,10 +221,10 @@ export function AuctionDataTable<TData, TValue>({
 				}),
 			});
 
-			const result = await response.json();
+			const result = await response.json().catch(() => null);
 
 			if (!response.ok) {
-				throw new Error(result.error || "Failed to create auction");
+				throw new Error(result?.error || "Failed to create auction");
 			}
 
 			toast.success("Auction created successfully!");
@@ -283,6 +295,10 @@ export function AuctionDataTable<TData, TValue>({
 	};
 
 	const openBulkDelete = () => {
+		if (!canManage) {
+			toast.error("You don't have permission to delete auctions.");
+			return;
+		}
 		const ids = selectedRows
 			.map((row) => (row.original as { _id?: string })._id)
 			.filter((id): id is string => Boolean(id));
@@ -299,8 +315,8 @@ export function AuctionDataTable<TData, TValue>({
 
 	const handleBulkDelete = async () => {
 		if (!bulkDeleteIds || bulkDeleteIds.length === 0 || isBulkDeleting) return;
-		if (!accessToken) {
-			toast.error("Your session has expired. Sign in again.");
+		if (!canManage) {
+			toast.error("You don't have permission to delete auctions.");
 			return;
 		}
 
@@ -309,9 +325,11 @@ export function AuctionDataTable<TData, TValue>({
 			bulkDeleteIds.map((id) =>
 				fetch(`/api/admin/auctions?auctionId=${encodeURIComponent(id)}`, {
 					method: "DELETE",
-					headers: { Authorization: `Bearer ${accessToken}` },
-				}).then((res) => {
-					if (!res.ok) throw new Error("Failed to delete auction");
+				}).then(async (res) => {
+					if (!res.ok) {
+						const body = await res.json().catch(() => null);
+						throw new Error(body?.error || "Failed to delete auction");
+					}
 					return res;
 				}),
 			),
@@ -352,30 +370,32 @@ export function AuctionDataTable<TData, TValue>({
 						/>
 					</div>
 					<div className="flex flex-wrap items-center gap-2">
-						{selectedCount > 0 && (
-							<>
-								<Button
-									type="button"
-									onClick={handleExportSelected}
-									className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-									<IconDownload size={18} />
-									Export ({selectedCount})
-								</Button>
-								<Button
-									type="button"
-									onClick={openBulkDelete}
-									className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-red bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red">
-									<IconTrash size={18} />
-									Delete ({selectedCount})
-								</Button>
-							</>
+						{selectedCount > 0 && canManage && (
+							<Button
+								type="button"
+								onClick={handleExportSelected}
+								className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+								<IconDownload size={18} />
+								Export ({selectedCount})
+							</Button>
 						)}
-						<Button
-							className="bg-primary-1 text-white font-inter"
-							onClick={() => setCreateModalOpen(true)}
-							disabled={isLoading}>
-							<IconPlus /> Create Auction
-						</Button>
+						{selectedCount > 0 && canManage && (
+							<Button
+								type="button"
+								onClick={openBulkDelete}
+								className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-red-200 bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red-50">
+								<IconTrash size={18} />
+								Delete ({selectedCount})
+							</Button>
+						)}
+						{canCreate && (
+							<Button
+								className="bg-primary-1 text-white font-inter"
+								onClick={() => setCreateModalOpen(true)}
+								disabled={isLoading}>
+								<IconPlus /> Create Auction
+							</Button>
+						)}
 					</div>
 				</div>
 
@@ -702,7 +722,7 @@ export function AuctionDataTable<TData, TValue>({
 								type="button"
 								onClick={handleBulkDelete}
 								disabled={isBulkDeleting}
-								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red disabled:cursor-not-allowed disabled:opacity-50">
+								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">
 								{isBulkDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}
