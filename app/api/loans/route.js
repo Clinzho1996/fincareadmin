@@ -1,4 +1,5 @@
 // app/api/loans/route.js
+import { notifyAdminLoanRequest } from "@/lib/admin-notifications";
 import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -198,7 +199,7 @@ export async function POST(request) {
 			phone: user.phone,
 		});
 
-		// Process guarantors - FIXED: Simplified to avoid variable naming conflicts
+		// Process guarantors
 		let guarantorDetails = [];
 		let totalGuarantorCoverage = 0;
 
@@ -212,9 +213,8 @@ export async function POST(request) {
 				);
 			}
 
-			// Process each guarantor
 			for (let idx = 0; idx < guarantors.length; idx++) {
-				const g = guarantors[idx]; // Use 'g' instead of 'guarantor'
+				const g = guarantors[idx];
 
 				if (!g.userId || g.coverage === undefined) {
 					console.log(`Guarantor ${idx + 1} missing required fields:`, g);
@@ -237,7 +237,6 @@ export async function POST(request) {
 					);
 				}
 
-				// Handle zero coverage case
 				if (g.coverage === 0) {
 					console.log(
 						`Adding guarantor ${idx + 1} with 0% coverage (no validation needed)`,
@@ -260,7 +259,6 @@ export async function POST(request) {
 					continue;
 				}
 
-				// For coverage > 0, validate the guarantor user exists
 				let guarantorUserRecord;
 				try {
 					guarantorUserRecord = await db.collection("users").findOne({
@@ -289,10 +287,8 @@ export async function POST(request) {
 					);
 				}
 
-				// Calculate guarantor's total assets
 				let guarantorTotalSavings = 0;
 
-				// Method 1: Check savings collection
 				const guarantorSavingsRecords = await db
 					.collection("savings")
 					.find({ userId: g.userId })
@@ -306,12 +302,10 @@ export async function POST(request) {
 					);
 				}
 
-				// Method 2: If no savings found, check user document
 				if (guarantorTotalSavings === 0 && guarantorUserRecord.savingsBalance) {
 					guarantorTotalSavings = guarantorUserRecord.savingsBalance;
 				}
 
-				// Check investments as additional collateral
 				let guarantorTotalInvestments = 0;
 				if (
 					guarantorTotalSavings <
@@ -441,6 +435,18 @@ export async function POST(request) {
 				},
 			);
 		}
+
+		// Notify admin-side users of the new loan application
+		await notifyAdminLoanRequest({
+			loanId: result.insertedId.toString(),
+			loanAmount: Number(loanAmount),
+			customerId: authResult.userId.toString(),
+			customerName:
+				`${user.firstName || ""} ${user.lastName || ""}`.trim() ||
+				user.email ||
+				"A customer",
+			customerEmail: user.email || "",
+		});
 
 		return NextResponse.json(
 			{

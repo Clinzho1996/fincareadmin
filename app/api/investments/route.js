@@ -1,4 +1,5 @@
 // app/api/investments/route.js
+import { notifyAdminInvestmentRequest } from "@/lib/admin-notifications";
 import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -205,6 +206,18 @@ export async function POST(request) {
 				},
 			},
 		);
+
+		// Notify admin-side users of the new investment
+		await notifyAdminInvestmentRequest({
+			investmentId: result.insertedId.toString(),
+			amount: numericAmount,
+			customerId: authResult.userId.toString(),
+			customerName:
+				`${user.firstName || ""} ${user.lastName || ""}`.trim() ||
+				user.email ||
+				"A customer",
+			customerEmail: user.email || "",
+		});
 
 		return NextResponse.json(
 			{

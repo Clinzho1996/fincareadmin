@@ -1,3 +1,4 @@
+import { notifyAdminKycSubmitted } from "@/lib/admin-notifications";
 import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
@@ -9,7 +10,7 @@ export async function POST(request) {
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -39,7 +40,7 @@ export async function POST(request) {
 		) {
 			return NextResponse.json(
 				{ error: "All fields are required" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -47,7 +48,7 @@ export async function POST(request) {
 		if (!/^\d{11}$/.test(bvn)) {
 			return NextResponse.json(
 				{ error: "BVN must be 11 digits" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -55,7 +56,7 @@ export async function POST(request) {
 		if (!/^\d{10}$/.test(account_number)) {
 			return NextResponse.json(
 				{ error: "Account number must be 10 digits" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -63,7 +64,7 @@ export async function POST(request) {
 		if (!["male", "female"].includes(gender.toLowerCase())) {
 			return NextResponse.json(
 				{ error: "Gender must be male or female" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -77,7 +78,7 @@ export async function POST(request) {
 		if (existingUser.membershipLevel === "basic") {
 			return NextResponse.json(
 				{ error: "You already have basic membership" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -90,7 +91,7 @@ export async function POST(request) {
 		if (existingBVN) {
 			return NextResponse.json(
 				{ error: "BVN already registered by another user" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -103,7 +104,7 @@ export async function POST(request) {
 		if (existingAccount) {
 			return NextResponse.json(
 				{ error: "Account number already registered by another user" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
@@ -130,7 +131,7 @@ export async function POST(request) {
 			.collection("users")
 			.updateOne(
 				{ _id: new ObjectId(authResult.userId) },
-				{ $set: updateData }
+				{ $set: updateData },
 			);
 
 		// Create membership record
@@ -146,6 +147,16 @@ export async function POST(request) {
 
 		await db.collection("memberships").insertOne(membershipRecord);
 
+		// Notify admin-side users that this customer submitted KYC
+		await notifyAdminKycSubmitted({
+			customerId: authResult.userId.toString(),
+			customerName:
+				`${existingUser.firstName || ""} ${existingUser.lastName || ""}`.trim() ||
+				existingUser.email ||
+				"A customer",
+			customerEmail: existingUser.email || "",
+		});
+
 		return NextResponse.json(
 			{
 				message: "Basic membership registration successful",
@@ -155,13 +166,13 @@ export async function POST(request) {
 					status: "approved",
 				},
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("POST /api/membership/basic error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
@@ -173,7 +184,7 @@ export async function GET(request) {
 		if (authResult.error) {
 			return NextResponse.json(
 				{ error: authResult.error },
-				{ status: authResult.status }
+				{ status: authResult.status },
 			);
 		}
 
@@ -198,7 +209,7 @@ export async function GET(request) {
 					account_name: 1,
 					address: 1,
 				},
-			}
+			},
 		);
 
 		if (!user) {
@@ -230,7 +241,7 @@ export async function GET(request) {
 		console.error("GET /api/membership/basic error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }

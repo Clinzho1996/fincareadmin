@@ -1,4 +1,5 @@
 // app/api/auth/register/route.js
+import { notifyAdminNewSignup } from "@/lib/admin-notifications";
 import { sendEmail } from "@/lib/email";
 import { connectToDatabase } from "@/lib/mongodb";
 import bcrypt from "bcryptjs";
@@ -213,6 +214,13 @@ export async function POST(request) {
 		};
 
 		const result = await db.collection("users").insertOne(newUser);
+
+		// Notify admin-side users that a new customer signed up
+		await notifyAdminNewSignup({
+			customerId: result.insertedId.toString(),
+			customerName: `${newUser.firstName} ${newUser.lastName}`.trim(),
+			customerEmail: newUser.email,
+		});
 
 		// Send OTP via email with password requirements info
 		await sendEmail({
