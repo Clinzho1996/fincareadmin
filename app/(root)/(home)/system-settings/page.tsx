@@ -12,7 +12,6 @@ import {
 	IconSettings,
 	IconUser,
 } from "@tabler/icons-react";
-import { useSession } from "next-auth/react";
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 
@@ -142,8 +141,6 @@ function InfoCard({
 /* ---------- Page ---------- */
 
 export default function AdminSettingsPage() {
-	const { data: session } = useSession();
-
 	const [tab, setTab] = useState<Tab>("loan");
 
 	/* ---------- Loan settings state ---------- */
