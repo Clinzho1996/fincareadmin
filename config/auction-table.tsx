@@ -383,7 +383,7 @@ export function AuctionDataTable<TData, TValue>({
 							<Button
 								type="button"
 								onClick={openBulkDelete}
-								className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-red-200 bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red-50">
+								className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-red-200 bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red">
 								<IconTrash size={18} />
 								Delete ({selectedCount})
 							</Button>
@@ -722,7 +722,7 @@ export function AuctionDataTable<TData, TValue>({
 								type="button"
 								onClick={handleBulkDelete}
 								disabled={isBulkDeleting}
-								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50">
+								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red disabled:cursor-not-allowed disabled:opacity-50">
 								{isBulkDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}

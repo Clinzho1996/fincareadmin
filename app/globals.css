@@ -103,6 +103,10 @@ body {
 	width: 500px;
 }
 
+.mini {
+	width: 400px;
+}
+
 .tab {
 	background-color: #ecfaf28f;
 }

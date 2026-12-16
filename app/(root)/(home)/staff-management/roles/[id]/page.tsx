@@ -81,7 +81,7 @@ function RoleDetails() {
 						redirect: "follow",
 						Authorization: `Bearer ${accessToken}`,
 					},
-				}
+				},
 			);
 
 			console.log("User Data:", response.data);
@@ -91,7 +91,7 @@ function RoleDetails() {
 			if (axios.isAxiosError(error)) {
 				console.log(
 					"Error fetching post:",
-					error.response?.data || error.message
+					error.response?.data || error.message,
 				);
 			} else {
 				console.log("Unexpected error:", error);
@@ -194,7 +194,7 @@ function RoleDetails() {
 							<IconEdit /> Edit
 						</button>
 						<button
-							className="px-4 py-2 border border-red-300 text-red-600 rounded-md text-sm hover:bg-red-50 flex flex-row justify-between items-center gap-3"
+							className="px-4 py-2 border border-red-300 text-red-600 rounded-md text-sm hover:bg-red flex flex-row justify-between items-center gap-3"
 							onClick={() => setRestoreModalOpen(true)}>
 							<IconTrash /> Delete
 						</button>

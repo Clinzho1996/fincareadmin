@@ -645,7 +645,7 @@ const StaffTable = () => {
 								</DropdownMenuItem>
 							)}
 							<DropdownMenuItem
-								className="action cursor-pointer hover:bg-red-500"
+								className="action cursor-pointer hover:bg-red"
 								onClick={() => openDeleteModal(row)}>
 								<IconTrash color="#F43F5E" />
 								<p className="text-[#F43F5E] delete text-xs font-inter">
@@ -690,7 +690,7 @@ const StaffTable = () => {
 					<Button
 						type="button"
 						onClick={openBulkDelete}
-						className="inline-flex h-9 flex-row items-center gap-2 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red-50">
+						className="inline-flex h-9 flex-row items-center gap-2 rounded-lg border border-red-200 bg-white px-3 text-sm font-semibold text-red-700 hover:bg-red">
 						Delete ({selectedIds.size})
 					</Button>
 				</div>
@@ -1012,7 +1012,7 @@ const StaffTable = () => {
 								type="button"
 								onClick={handleBulkDelete}
 								disabled={isBulkDeleting}
-								className="h-10 rounded-lg bg-red-600 px-4 text-sm font-semibold text-white hover:bg-red-700">
+								className="h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red">
 								{isBulkDeleting
 									? "Deleting..."
 									: `Delete ${bulkDeleteIds.length}`}

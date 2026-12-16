@@ -257,7 +257,7 @@ function AnalyticsChart() {
 			{hasError && (
 				<div
 					role="alert"
-					className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+					className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 					<IconAlertCircle size={18} aria-hidden="true" />
 					<p className="flex-1">
 						{rows

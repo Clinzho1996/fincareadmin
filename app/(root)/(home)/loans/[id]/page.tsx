@@ -219,7 +219,7 @@ const STATUS_STYLES: Record<string, string> = {
 	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
 	pending_review: "bg-amber-50 text-amber-800 ring-amber-600/20",
 	payment_pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
-	rejected: "bg-red-50 text-red-700 ring-red-600/20",
+	rejected: "bg-red text-red-700 ring-red-600/20",
 	active: "bg-sky-50 text-sky-700 ring-sky-600/20",
 	completed: "bg-violet-50 text-violet-700 ring-violet-600/20",
 	liquidated: "bg-slate-100 text-slate-600 ring-slate-500/20",
@@ -250,7 +250,7 @@ function FeeBadge({ paid }: { paid?: boolean }) {
 			Paid
 		</span>
 	) : (
-		<span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-600/20">
+		<span className="inline-flex items-center gap-1.5 rounded-full bg-red px-2.5 py-1 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-600/20">
 			<span
 				aria-hidden="true"
 				className="h-1.5 w-1.5 rounded-full bg-current"
@@ -305,7 +305,7 @@ function ErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>
@@ -851,7 +851,7 @@ export default function LoanDetailsPage() {
 																record: repayment,
 															})
 														}
-														className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red-50`}>
+														className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red`}>
 														<IconX size={16} aria-hidden="true" />
 														Reject
 													</button>
@@ -888,7 +888,7 @@ export default function LoanDetailsPage() {
 										type="button"
 										disabled={isSubmitting}
 										onClick={() => handleLoanStatus("rejected")}
-										className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red-50`}>
+										className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red`}>
 										<IconX size={16} aria-hidden="true" />
 										Reject loan
 									</button>
@@ -1112,7 +1112,7 @@ export default function LoanDetailsPage() {
 								disabled={isSubmitting}
 								className={`${buttonClass} text-white ${
 									dialog.decision === "reject"
-										? "bg-red-600 enabled:hover:bg-red-700"
+										? "bg-red enabled:hover:bg-red"
 										: "bg-emerald-700 enabled:hover:bg-emerald-800"
 								}`}>
 								{isSubmitting && (

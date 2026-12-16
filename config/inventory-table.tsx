@@ -34,7 +34,7 @@ import {
 	ChevronsLeft,
 	ChevronsRight,
 } from "lucide-react";
-import { getSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import Image from "next/image";
 import React, { useEffect, useState } from "react";
 import { DateRange } from "react-day-picker";
@@ -54,6 +54,14 @@ interface Investment {
 	updatedAt: string;
 }
 
+/* ---------- Permissions (client-side hints; server still enforces) ---------- */
+
+const MANAGER_ROLES = ["super_admin", "director"];
+
+function roleCanManage(role?: string) {
+	return Boolean(role && MANAGER_ROLES.includes(role));
+}
+
 /* ---------- Design tokens ---------- */
 
 const CARD = "rounded-2xl border border-slate-200 bg-white";
@@ -63,7 +71,7 @@ const buttonBase =
 
 const primaryButton = `${buttonBase} h-11 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
 const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
-const dangerButton = `${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red-50`;
+const dangerButton = `${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red`;
 
 const inputClass =
 	"h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10";
@@ -101,7 +109,7 @@ function ErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>
@@ -137,6 +145,10 @@ const formatDate = (value: string | number | Date | null | undefined) => {
 /* ---------- Page ---------- */
 
 export function InvestmentDataTable() {
+	const { data: session } = useSession();
+	const role = (session?.user as { role?: string } | undefined)?.role;
+	const canManage = roleCanManage(role);
+
 	const [isSending, setIsSending] = useState(false);
 	const [isEditing, setIsEditing] = useState(false);
 	const [editingInvestment, setEditingInvestment] = useState<Investment | null>(
@@ -175,23 +187,19 @@ export function InvestmentDataTable() {
 		try {
 			setIsLoading(true);
 			setLoadError(false);
-			const session = await getSession();
-			const accessToken = session?.accessToken;
 
-			if (!accessToken) {
-				toast.error("Authentication required");
+			const response = await fetch("/api/admin/investments", {
+				cache: "no-store",
+			});
+			const data = await response.json().catch(() => null);
+
+			if (!response.ok) {
+				toast.error(data?.error || "Failed to fetch investments");
+				setLoadError(true);
 				return;
 			}
 
-			const response = await fetch("/api/admin/investments", {
-				headers: { Authorization: `Bearer ${accessToken}` },
-				cache: "no-store",
-			});
-
-			if (!response.ok) throw new Error("Failed to fetch investments");
-
-			const data = await response.json();
-			setTableData(data.investments || []);
+			setTableData(data?.investments || []);
 		} catch (error) {
 			console.error("Error fetching investments:", error);
 			setLoadError(true);
@@ -207,7 +215,13 @@ export function InvestmentDataTable() {
 
 	/* ---------- Modal open/close ---------- */
 
-	const openModal = () => setModalOpen(true);
+	const openModal = () => {
+		if (!canManage) {
+			toast.error("You don't have permission to add investment plans.");
+			return;
+		}
+		setModalOpen(true);
+	};
 	const closeModal = () => {
 		setModalOpen(false);
 		setIsEditing(false);
@@ -222,6 +236,10 @@ export function InvestmentDataTable() {
 	};
 
 	const handleEditInvestment = (investment: Investment) => {
+		if (!canManage) {
+			toast.error("You don't have permission to edit investment plans.");
+			return;
+		}
 		setIsEditing(true);
 		setEditingInvestment(investment);
 		setName(investment.name);
@@ -248,6 +266,10 @@ export function InvestmentDataTable() {
 	/* ---------- Create / update ---------- */
 
 	const handleAddInvestment = async () => {
+		if (!canManage) {
+			toast.error("You don't have permission to modify investment plans.");
+			return;
+		}
 		if (!name || !unitPrice || !interestRate || !type || !maturityDate) {
 			toast.error("Please fill all required fields");
 			return;
@@ -255,13 +277,6 @@ export function InvestmentDataTable() {
 
 		try {
 			setIsSending(true);
-			const session = await getSession();
-			const accessToken = session?.accessToken;
-
-			if (!accessToken) {
-				toast.error("Authentication required");
-				return;
-			}
 
 			const formData = new FormData();
 			formData.append("name", name);
@@ -278,15 +293,13 @@ export function InvestmentDataTable() {
 			const method = isEditing ? "PUT" : "POST";
 			const response = await fetch("/api/admin/investments", {
 				method,
-				headers: { Authorization: `Bearer ${accessToken}` },
 				body: formData,
 			});
-
-			const data = await response.json();
+			const data = await response.json().catch(() => null);
 
 			if (!response.ok) {
 				toast.error(
-					data.error ||
+					data?.error ||
 						`Failed to ${isEditing ? "update" : "create"} investment`,
 				);
 				return;
@@ -311,30 +324,31 @@ export function InvestmentDataTable() {
 	/* ---------- Delete ---------- */
 
 	const requestDeleteInvestment = (investment: Investment) => {
+		if (!canManage) {
+			toast.error("You don't have permission to delete investment plans.");
+			return;
+		}
 		setDeleteTarget(investment);
 	};
 
 	const confirmDeleteInvestment = async () => {
 		if (!deleteTarget) return;
+		if (!canManage) {
+			toast.error("You don't have permission to delete investment plans.");
+			return;
+		}
 
 		try {
 			setIsDeleting(true);
-			const session = await getSession();
-			const accessToken = session?.accessToken;
-			if (!accessToken) {
-				toast.error("Authentication required");
-				return;
-			}
-
 			const response = await fetch(
 				`/api/admin/investments?id=${deleteTarget._id}`,
-				{
-					method: "DELETE",
-					headers: { Authorization: `Bearer ${accessToken}` },
-				},
+				{ method: "DELETE" },
 			);
+			const data = await response.json().catch(() => null);
 
-			if (!response.ok) throw new Error("Failed to delete investment");
+			if (!response.ok) {
+				throw new Error(data?.error || "Failed to delete investment");
+			}
 
 			setTableData((prev) =>
 				prev.filter((item) => item._id !== deleteTarget._id),
@@ -343,13 +357,17 @@ export function InvestmentDataTable() {
 			setDeleteTarget(null);
 		} catch (error) {
 			console.error("Error deleting investment:", error);
-			toast.error("Failed to delete investment");
+			toast.error((error as Error).message || "Failed to delete investment");
 		} finally {
 			setIsDeleting(false);
 		}
 	};
 
 	const requestBulkDelete = () => {
+		if (!canManage) {
+			toast.error("You don't have permission to delete investment plans.");
+			return;
+		}
 		if (Object.keys(rowSelection).length === 0) {
 			toast.warn("No investments selected for deletion.");
 			return;
@@ -358,32 +376,51 @@ export function InvestmentDataTable() {
 	};
 
 	const confirmBulkDelete = async () => {
+		if (!canManage) {
+			toast.error("You don't have permission to delete investment plans.");
+			return;
+		}
 		const selectedIds = Object.keys(rowSelection).map(
 			(index) => tableData[parseInt(index)]._id,
 		);
 
 		try {
 			setIsDeleting(true);
-			const session = await getSession();
-			const accessToken = session?.accessToken;
-			if (!accessToken) {
-				toast.error("Authentication required");
-				return;
-			}
+			const results = await Promise.allSettled(
+				selectedIds.map((id) =>
+					fetch(`/api/admin/investments?id=${id}`, {
+						method: "DELETE",
+					}).then(async (res) => {
+						if (!res.ok) {
+							const body = await res.json().catch(() => null);
+							throw new Error(body?.error || `Failed to delete ${id}`);
+						}
+						return res;
+					}),
+				),
+			);
 
-			for (const id of selectedIds) {
-				const response = await fetch(`/api/admin/investments?id=${id}`, {
-					method: "DELETE",
-					headers: { Authorization: `Bearer ${accessToken}` },
-				});
-				if (!response.ok) throw new Error(`Failed to delete ${id}`);
-			}
+			const failedIds = selectedIds.filter(
+				(_, i) => results[i].status === "rejected",
+			);
+			const deletedCount = selectedIds.length - failedIds.length;
 
 			setTableData((prev) =>
 				prev.filter((item) => !selectedIds.includes(item._id)),
 			);
 			setRowSelection({});
-			toast.success("Selected investments deleted successfully!");
+
+			if (deletedCount > 0) {
+				toast.success(
+					`Deleted ${deletedCount} investment${deletedCount === 1 ? "" : "s"}.`,
+				);
+			}
+			if (failedIds.length > 0) {
+				toast.error(
+					`Couldn't delete ${failedIds.length} investment${failedIds.length === 1 ? "" : "s"}.`,
+				);
+			}
+
 			setBulkDeleteOpen(false);
 		} catch (error) {
 			console.error("Error deleting investments:", error);
@@ -393,7 +430,7 @@ export function InvestmentDataTable() {
 		}
 	};
 
-	/* ---------- Filters (unchanged) ---------- */
+	/* ---------- Filters ---------- */
 
 	const filterDataByDateRange = () => {
 		if (!dateRange?.from || !dateRange?.to) {
@@ -506,6 +543,7 @@ export function InvestmentDataTable() {
 			header: () => <span className="sr-only">Actions</span>,
 			cell: ({ row }) => {
 				const investment = row.original;
+				if (!canManage) return null;
 				return (
 					<div className="flex justify-end gap-2">
 						<button
@@ -519,7 +557,7 @@ export function InvestmentDataTable() {
 							type="button"
 							aria-label={`Delete ${investment.name}`}
 							onClick={() => requestDeleteInvestment(investment)}
-							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50">
+							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red">
 							<IconTrash size={16} />
 						</button>
 					</div>
@@ -533,6 +571,7 @@ export function InvestmentDataTable() {
 	const table = useReactTable({
 		data: tableData,
 		columns,
+		getRowId: (row, index) => row._id ?? String(index),
 		getCoreRowModel: getCoreRowModel(),
 		getPaginationRowModel: getPaginationRowModel(),
 		onSortingChange: setSorting,
@@ -729,7 +768,7 @@ export function InvestmentDataTable() {
 								type="button"
 								onClick={confirmDeleteInvestment}
 								disabled={isDeleting}
-								className={`${buttonBase} h-10 bg-red-600 px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red`}>
 								{isDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}
@@ -770,7 +809,7 @@ export function InvestmentDataTable() {
 								type="button"
 								onClick={confirmBulkDelete}
 								disabled={isDeleting}
-								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red`}>
 								{isDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}
@@ -794,10 +833,12 @@ export function InvestmentDataTable() {
 				</div>
 
 				<div className="flex flex-wrap items-center gap-2 lg:ml-auto">
-					<button onClick={openModal} className={primaryButton}>
-						<IconPlus size={16} aria-hidden="true" />
-						Add investment
-					</button>
+					{canManage && (
+						<button onClick={openModal} className={primaryButton}>
+							<IconPlus size={16} aria-hidden="true" />
+							Add investment
+						</button>
+					)}
 				</div>
 			</div>
 
@@ -815,7 +856,7 @@ export function InvestmentDataTable() {
 						placeholder="Search investments..."
 						value={globalFilter}
 						onChange={(e) => setGlobalFilter(e.target.value)}
-						className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
+						className="h-full min-w-0 flex-1 mini border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 					/>
 					{globalFilter && (
 						<button
@@ -839,15 +880,17 @@ export function InvestmentDataTable() {
 						/>
 					</div>
 
-					<button
-						type="button"
-						onClick={requestBulkDelete}
-						disabled={Object.keys(rowSelection).length === 0}
-						className={dangerButton}>
-						<IconTrash size={16} aria-hidden="true" />
-						Delete selected
-						{selectedCount > 0 && ` (${selectedCount})`}
-					</button>
+					{canManage && (
+						<button
+							type="button"
+							onClick={requestBulkDelete}
+							disabled={Object.keys(rowSelection).length === 0}
+							className={dangerButton}>
+							<IconTrash size={16} aria-hidden="true" />
+							Delete selected
+							{selectedCount > 0 && ` (${selectedCount})`}
+						</button>
+					)}
 
 					<button
 						type="button"
@@ -915,7 +958,9 @@ export function InvestmentDataTable() {
 											No investment plans
 										</p>
 										<p className="mt-1 text-sm text-slate-500">
-											Add your first investment to get started.
+											{canManage
+												? "Add your first investment to get started."
+												: "No plans available yet."}
 										</p>
 									</td>
 								</tr>

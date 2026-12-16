@@ -54,7 +54,7 @@ declare module "next-auth" {
 const STATUS_STYLES: Record<string, string> = {
 	active: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
 	completed: "bg-sky-50 text-sky-700 ring-sky-600/20",
-	cancelled: "bg-red-50 text-red-700 ring-red-600/20",
+	cancelled: "bg-red text-red-700 ring-red-600/20",
 	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
 };
 
@@ -304,7 +304,7 @@ const AuctionTable = () => {
 								</DropdownMenuItem>
 							</Link>
 							<DropdownMenuItem
-								className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-red-600 focus:bg-red-50 focus:text-red-700"
+								className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-red-600 focus:bg-red focus:text-red-700"
 								onClick={() => openDeleteModal(row)}>
 								<IconTrash size={17} />
 								<p className="text-sm font-inter">Delete auction</p>
@@ -371,7 +371,7 @@ const AuctionTable = () => {
 								Cancel
 							</Button>
 							<Button
-								className="h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red-700"
+								className="h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red"
 								onClick={async () => {
 									await deleteAuction(selectedRow._id);
 									closeDeleteModal();

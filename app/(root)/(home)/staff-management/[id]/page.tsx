@@ -442,7 +442,7 @@ function StaffDetails() {
 							<button
 								className={`px-4 py-2 border rounded-md text-sm flex flex-row justify-between items-center gap-3 ${
 									userData?.isActive
-										? "border-red-300 text-red-600 hover:bg-red-50"
+										? "border-red-300 text-red-600 hover:bg-red"
 										: "border-emerald-300 text-emerald-700 hover:bg-emerald-50"
 								}`}
 								onClick={openRestoreModal}>

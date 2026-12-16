@@ -232,7 +232,7 @@ function HeaderBox({ title }: { title: string }) {
 							className="relative flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#126aa1]">
 							<IconBell size={20} />
 							{unreadCount > 0 && (
-								<span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-semibold text-white">
+								<span className="absolute -right-0.5 -top-0.5 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red px-1 text-[10px] font-semibold text-white">
 									{unreadCount > 99 ? "99+" : unreadCount}
 								</span>
 							)}
@@ -395,7 +395,7 @@ function HeaderBox({ title }: { title: string }) {
 									type="button"
 									onClick={handleLogout}
 									disabled={isSigningOut}
-									className={`${menuItemClass} text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60`}>
+									className={`${menuItemClass} text-red-600 hover:bg-red disabled:cursor-not-allowed disabled:opacity-60`}>
 									{isSigningOut ? (
 										<IconLoader2
 											size={18}

@@ -63,7 +63,7 @@ const buttonBase =
 
 const primaryButton = `${buttonBase} h-11 bg-primary-1 px-4 font-semibold text-white enabled:hover:brightness-110`;
 const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`;
-const dangerButton = `${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red-50`;
+const dangerButton = `${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red`;
 
 const inputClass =
 	"h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#126aa1] focus:ring-4 focus:ring-[#126aa1]/10";
@@ -101,7 +101,7 @@ function ErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>
@@ -522,7 +522,7 @@ export function RealEstateDataTable() {
 							type="button"
 							aria-label={`Delete ${investment.name}`}
 							onClick={() => requestDeleteInvestment(investment)}
-							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50">
+							className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red">
 							<IconTrash size={16} />
 						</button>
 					</div>
@@ -732,7 +732,7 @@ export function RealEstateDataTable() {
 								type="button"
 								onClick={confirmDeleteInvestment}
 								disabled={isDeleting}
-								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red`}>
 								{isDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}
@@ -773,7 +773,7 @@ export function RealEstateDataTable() {
 								type="button"
 								onClick={confirmBulkDelete}
 								disabled={isDeleting}
-								className={`${buttonBase} h-10 bg-red-600 px-4 font-semibold text-white enabled:hover:bg-red-700`}>
+								className={`${buttonBase} h-10 bg-red px-4 font-semibold text-white enabled:hover:bg-red`}>
 								{isDeleting && (
 									<IconLoader2 size={16} className="animate-spin" />
 								)}
@@ -818,7 +818,7 @@ export function RealEstateDataTable() {
 						placeholder="Search investments..."
 						value={globalFilter}
 						onChange={(e) => setGlobalFilter(e.target.value)}
-						className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
+						className="h-full min-w-0 flex-1 mini border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 					/>
 					{globalFilter && (
 						<button

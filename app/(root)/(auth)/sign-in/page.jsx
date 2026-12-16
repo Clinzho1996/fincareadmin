@@ -181,7 +181,7 @@ function AdminLoginForm() {
 								<div
 									id="login-error"
 									role="alert"
-									className="flex gap-3 rounded-xl border border-red-200 bg-red-50 p-3.5 text-sm text-red-800">
+									className="flex gap-3 rounded-xl border border-red-200 bg-red p-3.5 text-sm text-red-800">
 									<AlertCircle size={18} className="mt-0.5 shrink-0" />
 									<p>{error}</p>
 								</div>

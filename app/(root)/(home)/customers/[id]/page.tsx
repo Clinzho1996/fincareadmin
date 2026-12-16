@@ -215,8 +215,8 @@ const STATUS_STYLES: Record<string, string> = {
 	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
 	verified: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
 	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
-	rejected: "bg-red-50 text-red-700 ring-red-600/20",
-	suspended: "bg-red-50 text-red-700 ring-red-600/20",
+	rejected: "bg-red text-red-700 ring-red-600/20",
+	suspended: "bg-red text-red-700 ring-red-600/20",
 };
 
 function StatusBadge({ status = "none" }: { status?: string }) {
@@ -295,7 +295,7 @@ function ErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>
@@ -381,7 +381,7 @@ function RecordsTable<T extends MoneyRecord>({
 													type="button"
 													disabled={!canAct}
 													onClick={() => onDecide("reject", record)}
-													className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red-50`}>
+													className={`${buttonClass} border border-red-200 bg-white text-red-700 enabled:hover:bg-red`}>
 													<IconX size={16} aria-hidden="true" />
 													Reject
 												</button>
@@ -916,7 +916,7 @@ export default function CustomerDetailsPage() {
 									disabled={isSubmitting}
 									className={`${buttonClass} text-white ${
 										dialog.decision === "reject"
-											? "bg-red-600 enabled:hover:bg-red-700"
+											? "bg-red enabled:hover:bg-red"
 											: "bg-emerald-700 enabled:hover:bg-emerald-800"
 									}`}>
 									{isSubmitting && (

@@ -592,7 +592,7 @@ const AdminLoansDashboard = () => {
 								value={searchTerm}
 								onChange={(e) => setSearchTerm(e.target.value)}
 								onKeyDown={handleSearch}
-								className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
+								className="h-full min-w-0 flex-1 mini border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 							/>
 							{searchTerm && (
 								<button
@@ -650,12 +650,12 @@ const AdminLoansDashboard = () => {
 						</button>
 						{selectedCount > 0 && (
 							<div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-								<p className="mr-auto text-sm text-slate-600">
+								{/* <p className="mr-auto text-sm text-slate-600">
 									<span className="font-semibold text-slate-900">
 										{selectedCount}
 									</span>{" "}
 									loan{selectedCount === 1 ? "" : "s"} selected
-								</p>
+								</p> */}
 								<button
 									type="button"
 									onClick={handleExportSelected}

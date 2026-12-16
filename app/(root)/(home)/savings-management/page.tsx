@@ -66,7 +66,7 @@ const secondaryButton = `${buttonBase} h-9 border border-slate-200 bg-white px-3
 const STATUS_STYLES: Record<string, string> = {
 	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
 	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
-	suspended: "bg-red-50 text-red-700 ring-red-600/20",
+	suspended: "bg-red text-red-700 ring-red-600/20",
 	bronze: "bg-amber-50 text-amber-800 ring-amber-600/20",
 	silver: "bg-slate-100 text-slate-600 ring-slate-500/20",
 	gold: "bg-yellow-50 text-yellow-800 ring-yellow-600/20",
@@ -99,7 +99,7 @@ function ErrorBanner({
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>

@@ -43,7 +43,7 @@ function ChangeBadge({ change }) {
 	const colour = isUp
 		? "bg-emerald-50 text-emerald-700"
 		: isDown
-			? "bg-red-50 text-red-700"
+			? "bg-red text-red-700"
 			: "bg-slate-100 text-slate-600";
 
 	return (
@@ -103,7 +103,7 @@ function ErrorBanner({ message, onRetry }) {
 	return (
 		<div
 			role="alert"
-			className="flex w-full flex-wrap items-center gap-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+			className="flex w-full flex-wrap items-center gap-3 rounded-2xl border border-red-200 bg-red p-4 text-sm text-red-800">
 			<IconAlertCircle size={20} className="shrink-0" aria-hidden="true" />
 			<p className="min-w-0 flex-1">{message}</p>
 			{onRetry && (
