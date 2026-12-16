@@ -7,7 +7,14 @@ import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
-const ADMIN_ROLES = ["admin", "super_admin"];
+// Every role that can access the admin area
+const ADMIN_ROLES = [
+	"super_admin",
+	"director",
+	"general_manager",
+	"admin",
+	"customer_service",
+];
 
 // Only allow redirects to paths on this site (prevents open redirects).
 function getSafeCallbackUrl(url) {
@@ -82,8 +89,8 @@ function AdminLoginForm() {
 	const [error, setError] = useState("");
 	const [isLoading, setIsLoading] = useState(false);
 
-	const isAdmin =
-		status === "authenticated" && ADMIN_ROLES.includes(session?.user?.role);
+	const role = session?.user?.role;
+	const isAdmin = status === "authenticated" && ADMIN_ROLES.includes(role);
 	const isBusy = isLoading || isAdmin;
 
 	useEffect(() => {
