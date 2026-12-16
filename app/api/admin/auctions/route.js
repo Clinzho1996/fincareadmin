@@ -1,25 +1,54 @@
 // app/api/admin/auctions/route.js
 export const dynamic = "force-dynamic";
 
-import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
+import { PERMISSIONS, hasPermissionWithDb } from "@/lib/permissions";
 import { ObjectId } from "mongodb";
+import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
+
+/* ---------- Auth + permission helper ---------- */
+
+async function getAdminRole(request) {
+	const token = await getToken({ req: request }).catch(() => null);
+	return token?.role || null;
+}
+
+async function requirePermission(request, db, permission) {
+	const role = await getAdminRole(request);
+	if (!role) {
+		return {
+			error: "Unauthorized",
+			status: 403,
+		};
+	}
+	const allowed = await hasPermissionWithDb(db, role, permission);
+	if (!allowed) {
+		return {
+			error: "You don't have permission to perform this action.",
+			status: 403,
+		};
+	}
+	return { role };
+}
+
+/* ---------- GET ---------- */
 
 export async function GET(request) {
 	try {
-		const authResult = await authenticate(request);
-		if (authResult.error) {
-			return NextResponse.json(
-				{ error: authResult.error },
-				{ status: authResult.status },
-			);
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.AUCTIONS_VIEW,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
 		}
 
 		const { searchParams } = new URL(request.url);
 		const type = searchParams.get("type") || "all";
-
-		const { db } = await connectToDatabase();
 
 		let auctions = [];
 
@@ -53,14 +82,19 @@ export async function GET(request) {
 	}
 }
 
+/* ---------- POST ---------- */
+
 export async function POST(request) {
 	try {
-		const authResult = await authenticate(request);
-		if (authResult.error) {
-			return NextResponse.json(
-				{ error: authResult.error },
-				{ status: authResult.status },
-			);
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.AUCTIONS_CREATE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
 		}
 
 		const {
@@ -92,8 +126,6 @@ export async function POST(request) {
 			);
 		}
 
-		const { db } = await connectToDatabase();
-
 		const newInvestment = {
 			name,
 			amount,
@@ -122,6 +154,7 @@ export async function POST(request) {
 			endDate: new Date(Date.now() + duration * 24 * 60 * 60 * 1000),
 			createdAt: new Date(),
 			updatedAt: new Date(),
+			createdBy: auth.role || null,
 		};
 
 		const auctionResult = await db.collection("auctions").insertOne(newAuction);
@@ -143,14 +176,19 @@ export async function POST(request) {
 	}
 }
 
+/* ---------- PUT ---------- */
+
 export async function PUT(request) {
 	try {
-		const authResult = await authenticate(request);
-		if (authResult.error) {
-			return NextResponse.json(
-				{ error: authResult.error },
-				{ status: authResult.status },
-			);
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.AUCTIONS_MANAGE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
 		}
 
 		const { auctionId, ...updateData } = await request.json();
@@ -161,14 +199,22 @@ export async function PUT(request) {
 			);
 		}
 
-		const { db } = await connectToDatabase();
 		updateData.updatedAt = new Date();
 
-		const result = await db
+		// Try admin auctions first, then user auctions
+		const adminResult = await db
 			.collection("auctions")
 			.updateOne({ _id: new ObjectId(auctionId) }, { $set: updateData });
 
-		if (result.matchedCount === 0) {
+		if (adminResult.matchedCount > 0) {
+			return NextResponse.json({ message: "Auction updated successfully" });
+		}
+
+		const userResult = await db
+			.collection("user_auctions")
+			.updateOne({ _id: new ObjectId(auctionId) }, { $set: updateData });
+
+		if (userResult.matchedCount === 0) {
 			return NextResponse.json({ error: "Auction not found" }, { status: 404 });
 		}
 
@@ -182,14 +228,19 @@ export async function PUT(request) {
 	}
 }
 
+/* ---------- DELETE ---------- */
+
 export async function DELETE(request) {
 	try {
-		const authResult = await authenticate(request);
-		if (authResult.error) {
-			return NextResponse.json(
-				{ error: authResult.error },
-				{ status: authResult.status },
-			);
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.AUCTIONS_MANAGE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
 		}
 
 		const { searchParams } = new URL(request.url);
@@ -202,7 +253,6 @@ export async function DELETE(request) {
 			);
 		}
 
-		const { db } = await connectToDatabase();
 		const _id = new ObjectId(auctionId);
 
 		// 1) Admin auctions
