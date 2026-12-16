@@ -13,7 +13,6 @@ import {
 	IconUser,
 } from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
-import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 
@@ -43,6 +42,7 @@ interface Profile {
 	role?: string;
 	staff_code?: string;
 	createdAt?: string;
+	passwordResetRequired?: boolean;
 }
 
 type Tab = "loan" | "account";
@@ -143,19 +143,14 @@ function InfoCard({
 
 export default function AdminSettingsPage() {
 	const { data: session } = useSession();
-	const accessToken = (session as { accessToken?: string } | null)?.accessToken;
-	const router = useRouter();
-	const searchParams = useSearchParams();
 
-	const initialTab: Tab =
-		searchParams.get("tab") === "account" ? "account" : "loan";
-	const [tab, setTab] = useState<Tab>(initialTab);
+	const [tab, setTab] = useState<Tab>("loan");
 
 	/* ---------- Loan settings state ---------- */
 
 	const [settings, setSettings] = useState<LoanSettings | null>(null);
 	const [history, setHistory] = useState<SettingsHistory[]>([]);
-	const [error, setError] = useState("");
+	const [settingsError, setSettingsError] = useState("");
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
 	const [loadingHistory, setLoadingHistory] = useState(false);
@@ -186,19 +181,17 @@ export default function AdminSettingsPage() {
 	/* ---------- Fetchers ---------- */
 
 	const fetchSettings = async () => {
-		if (!accessToken) return;
 		try {
 			setLoading(true);
-			setError("");
+			setSettingsError("");
 
 			const res = await fetch("/api/admin/loans/settings", {
 				method: "GET",
-				headers: { Authorization: `Bearer ${accessToken}` },
 				cache: "no-store",
 			});
 
 			if (res.status === 403) {
-				setError("You don't have permission to access this page.");
+				setSettingsError("You don't have permission to view loan settings.");
 				return;
 			}
 
@@ -214,20 +207,17 @@ export default function AdminSettingsPage() {
 			}
 		} catch (err) {
 			console.error("Error fetching settings:", err);
-			toast.error("Failed to load settings");
-			setError("Couldn't load settings.");
+			setSettingsError("Couldn't load settings.");
 		} finally {
 			setLoading(false);
 		}
 	};
 
 	const fetchHistory = async () => {
-		if (!accessToken) return;
 		try {
 			setLoadingHistory(true);
 			const res = await fetch("/api/admin/settings/history", {
 				method: "GET",
-				headers: { Authorization: `Bearer ${accessToken}` },
 				cache: "no-store",
 			});
 			const data = await res.json();
@@ -243,23 +233,20 @@ export default function AdminSettingsPage() {
 	};
 
 	const fetchProfile = async () => {
-		if (!accessToken) return;
 		try {
 			setProfileLoading(true);
-			const res = await fetch("/api/admin/profile", {
-				headers: { Authorization: `Bearer ${accessToken}` },
-				cache: "no-store",
-			});
-			const data = await res.json();
-			if (data.status === "success") {
-				setProfile(data.data);
-				const [first, ...rest] = (data.data.name || "").split(" ");
-				setProfileForm({
-					firstName: data.data.first_name || first || "",
-					lastName: data.data.last_name || rest.join(" ") || "",
-					phone: data.data.phone || "",
-				});
+			const res = await fetch("/api/admin/profile", { cache: "no-store" });
+			const data = await res.json().catch(() => null);
+			if (!res.ok || data?.status !== "success") {
+				throw new Error(data?.error || "Failed to load profile");
 			}
+			setProfile(data.data);
+			const [first, ...rest] = (data.data.name || "").split(" ");
+			setProfileForm({
+				firstName: data.data.first_name || first || "",
+				lastName: data.data.last_name || rest.join(" ") || "",
+				phone: data.data.phone || "",
+			});
 		} catch (err) {
 			console.error("Error fetching profile:", (err as Error).message);
 			toast.error("Failed to load profile");
@@ -269,23 +256,17 @@ export default function AdminSettingsPage() {
 	};
 
 	useEffect(() => {
-		if (accessToken) fetchSettings();
-	}, [accessToken]);
+		fetchSettings();
+	}, []);
 
 	useEffect(() => {
-		if (tab === "account" && accessToken && !profile) fetchProfile();
-	}, [tab, accessToken, profile]);
+		if (tab === "account" && !profile) fetchProfile();
+	}, [tab, profile]);
 
-	/* ---------- Tab switching (keeps URL in sync) ---------- */
-
-	const switchTab = (next: Tab) => {
-		setTab(next);
-		const params = new URLSearchParams(searchParams.toString());
-		if (next === "loan") params.delete("tab");
-		else params.set("tab", next);
-		const query = params.toString();
-		router.replace(query ? `/system-settings?${query}` : "/system-settings");
-	};
+	// Newly created admins are asked to change their password first
+	useEffect(() => {
+		if (profile?.passwordResetRequired) setTab("account");
+	}, [profile?.passwordResetRequired]);
 
 	/* ---------- Save loan settings ---------- */
 
@@ -302,10 +283,7 @@ export default function AdminSettingsPage() {
 		try {
 			const res = await fetch("/api/admin/loans/settings", {
 				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					interestRate,
 					processingFeeRate: formData.processingFeeRate
@@ -344,10 +322,7 @@ export default function AdminSettingsPage() {
 		try {
 			const res = await fetch("/api/admin/profile", {
 				method: "PUT",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					name: `${profileForm.firstName.trim()} ${profileForm.lastName.trim()}`.trim(),
 					first_name: profileForm.firstName.trim(),
@@ -395,10 +370,7 @@ export default function AdminSettingsPage() {
 		try {
 			const res = await fetch("/api/admin/profile/password", {
 				method: "PATCH",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${accessToken}`,
-				},
+				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ currentPassword, newPassword }),
 			});
 			const data = await res.json().catch(() => null);
@@ -411,6 +383,8 @@ export default function AdminSettingsPage() {
 				newPassword: "",
 				confirmPassword: "",
 			});
+			// Refresh so passwordResetRequired flips off
+			await fetchProfile();
 		} catch (err) {
 			toast.error((err as Error).message || "Failed to change password");
 		} finally {
@@ -432,26 +406,15 @@ export default function AdminSettingsPage() {
 
 	const roleLabel = profile?.role ? profile.role.replace(/_/g, " ") : "—";
 
-	/* ---------- Loading ---------- */
+	/* ---------- Loading (loan tab only) ---------- */
 
-	if (loading && !settings) {
+	if (loading && !settings && tab === "loan" && !settingsError) {
 		return (
 			<>
 				<HeaderBox title="Settings" />
 				<div className="flex h-64 items-center justify-center">
 					<IconLoader2 className="animate-spin text-[#126aa1]" />
 					<span className="sr-only">Loading settings</span>
-				</div>
-			</>
-		);
-	}
-
-	if (error && !settings) {
-		return (
-			<>
-				<HeaderBox title="Settings" />
-				<div className="p-4 font-inter sm:p-6">
-					<ErrorBanner message={error} onRetry={fetchSettings} />
 				</div>
 			</>
 		);
@@ -480,7 +443,7 @@ export default function AdminSettingsPage() {
 						<button
 							key={key}
 							type="button"
-							onClick={() => switchTab(key)}
+							onClick={() => setTab(key)}
 							aria-pressed={tab === key}
 							className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-sm font-medium transition ${
 								tab === key
@@ -495,254 +458,260 @@ export default function AdminSettingsPage() {
 
 				{tab === "loan" && (
 					<>
-						{error && settings && (
-							<ErrorBanner
-								message="Couldn't refresh settings. Values may be out of date."
-								onRetry={fetchSettings}
-							/>
-						)}
-
-						<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-							{/* Current settings */}
-							<InfoCard
-								title="Current loan settings"
-								description="These rates apply to all new loan applications"
-								icon={<IconSettings size={18} />}>
-								{settings ? (
-									<dl className="divide-y divide-slate-100">
-										<div className="flex items-center justify-between gap-4 py-3">
-											<dt className="text-sm text-slate-500">Interest rate</dt>
-											<dd className="text-lg font-semibold tabular-nums text-slate-900">
-												{settings.interestRate}%
-											</dd>
-										</div>
-										<div className="flex items-center justify-between gap-4 py-3">
-											<dt className="text-sm text-slate-500">
-												Processing fee rate
-											</dt>
-											<dd className="text-lg font-semibold tabular-nums text-slate-900">
-												{settings.processingFeeRate}%
-											</dd>
-										</div>
-										<div className="flex items-center gap-2 py-3 text-xs text-slate-400">
-											<IconClock size={14} aria-hidden="true" />
-											Last updated {formatDate(settings.updatedAt)}
-										</div>
-									</dl>
-								) : (
-									<p className="text-sm text-slate-500">No settings found.</p>
-								)}
-							</InfoCard>
-
-							{/* Update form */}
-							<InfoCard
-								title="Update loan rates"
-								description="Change the interest and processing fee rates for new loans"
-								icon={<IconEdit size={18} />}>
-								<form onSubmit={saveSettings} className="space-y-4">
-									<div>
-										<label
-											htmlFor="interestRate"
-											className="mb-1.5 block text-sm font-medium text-slate-700">
-											Interest rate (%)
-										</label>
-										<input
-											id="interestRate"
-											type="number"
-											step="0.1"
-											min="0.1"
-											max="50"
-											required
-											value={formData.interestRate}
-											onChange={(e) =>
-												setFormData({
-													...formData,
-													interestRate: e.target.value,
-												})
-											}
-											placeholder="Enter interest rate"
-											className={inputClass}
-										/>
-										<p className="mt-1 text-xs text-slate-400">
-											Annual interest rate applied to loans
-										</p>
-									</div>
-
-									<div>
-										<label
-											htmlFor="processingFeeRate"
-											className="mb-1.5 block text-sm font-medium text-slate-700">
-											Processing fee rate (%)
-										</label>
-										<input
-											id="processingFeeRate"
-											type="number"
-											step="0.1"
-											min="0"
-											max="10"
-											value={formData.processingFeeRate}
-											onChange={(e) =>
-												setFormData({
-													...formData,
-													processingFeeRate: e.target.value,
-												})
-											}
-											placeholder="Enter processing fee rate"
-											className={inputClass}
-										/>
-										<p className="mt-1 text-xs text-slate-400">
-											One-time processing fee applied to loan amount
-										</p>
-									</div>
-
-									<button
-										type="submit"
-										disabled={saving}
-										className={`${primaryButton} w-full`}>
-										{saving ? (
-											<>
-												<IconLoader2 size={16} className="animate-spin" />
-												Updating settings…
-											</>
+						{settingsError ? (
+							<ErrorBanner message={settingsError} onRetry={fetchSettings} />
+						) : (
+							<>
+								<div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+									{/* Current settings */}
+									<InfoCard
+										title="Current loan settings"
+										description="These rates apply to all new loan applications"
+										icon={<IconSettings size={18} />}>
+										{settings ? (
+											<dl className="divide-y divide-slate-100">
+												<div className="flex items-center justify-between gap-4 py-3">
+													<dt className="text-sm text-slate-500">
+														Interest rate
+													</dt>
+													<dd className="text-lg font-semibold tabular-nums text-slate-900">
+														{settings.interestRate}%
+													</dd>
+												</div>
+												<div className="flex items-center justify-between gap-4 py-3">
+													<dt className="text-sm text-slate-500">
+														Processing fee rate
+													</dt>
+													<dd className="text-lg font-semibold tabular-nums text-slate-900">
+														{settings.processingFeeRate}%
+													</dd>
+												</div>
+												<div className="flex items-center gap-2 py-3 text-xs text-slate-400">
+													<IconClock size={14} aria-hidden="true" />
+													Last updated {formatDate(settings.updatedAt)}
+												</div>
+											</dl>
 										) : (
-											<>
-												<IconSettings size={16} />
-												Update loan rates
-											</>
+											<p className="text-sm text-slate-500">
+												No settings found.
+											</p>
 										)}
-									</button>
-								</form>
-							</InfoCard>
-						</div>
+									</InfoCard>
 
-						{/* Impact */}
-						<InfoCard
-							title="Rate change impact"
-							description="How these rates affect loan calculations">
-							<div className="overflow-hidden rounded-xl border border-slate-200">
-								<table className="w-full text-sm">
-									<thead className="bg-slate-50 text-xs text-slate-500">
-										<tr>
-											{[
-												"Loan amount",
-												"Duration",
-												`Interest (${formData.interestRate || "0"}%)`,
-												`Processing fee (${formData.processingFeeRate || "0"}%)`,
-												"Total repayment",
-												"Monthly payment",
-											].map((h) => (
-												<th
-													key={h}
-													scope="col"
-													className="whitespace-nowrap px-4 py-3 text-left font-medium">
-													{h}
-												</th>
-											))}
-										</tr>
-									</thead>
-									<tbody className="divide-y divide-slate-100">
-										{previewRows.map((row) => (
-											<tr key={row.amount} className="hover:bg-slate-50">
-												<td className="px-4 py-3 tabular-nums text-slate-700">
-													{formatCurrency(row.amount)}
-												</td>
-												<td className="px-4 py-3 text-slate-500">12 months</td>
-												<td className="px-4 py-3 tabular-nums text-slate-700">
-													{formatCurrency(row.interest)}
-												</td>
-												<td className="px-4 py-3 tabular-nums text-slate-700">
-													{formatCurrency(row.fee)}
-												</td>
-												<td className="px-4 py-3 font-semibold tabular-nums text-slate-900">
-													{formatCurrency(row.total)}
-												</td>
-												<td className="px-4 py-3 tabular-nums text-slate-700">
-													{formatCurrency(row.monthly)}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
-							</div>
-						</InfoCard>
+									{/* Update form */}
+									<InfoCard
+										title="Update loan rates"
+										description="Change the interest and processing fee rates for new loans"
+										icon={<IconEdit size={18} />}>
+										<form onSubmit={saveSettings} className="space-y-4">
+											<div>
+												<label
+													htmlFor="interestRate"
+													className="mb-1.5 block text-sm font-medium text-slate-700">
+													Interest rate (%)
+												</label>
+												<input
+													id="interestRate"
+													type="number"
+													step="0.1"
+													min="0.1"
+													max="50"
+													required
+													value={formData.interestRate}
+													onChange={(e) =>
+														setFormData({
+															...formData,
+															interestRate: e.target.value,
+														})
+													}
+													placeholder="Enter interest rate"
+													className={inputClass}
+												/>
+												<p className="mt-1 text-xs text-slate-400">
+													Annual interest rate applied to loans
+												</p>
+											</div>
 
-						{/* History */}
-						<InfoCard
-							title="Settings change history"
-							description="Track changes to loan rates over time"
-							icon={<IconHistory size={18} />}>
-							<div className="mb-3">
-								<button
-									type="button"
-									onClick={fetchHistory}
-									disabled={loadingHistory}
-									className={secondaryButton}>
-									<IconHistory
-										size={16}
-										aria-hidden="true"
-										className={loadingHistory ? "animate-spin" : ""}
-									/>
-									{loadingHistory ? "Loading history…" : "Load history"}
-								</button>
-							</div>
+											<div>
+												<label
+													htmlFor="processingFeeRate"
+													className="mb-1.5 block text-sm font-medium text-slate-700">
+													Processing fee rate (%)
+												</label>
+												<input
+													id="processingFeeRate"
+													type="number"
+													step="0.1"
+													min="0"
+													max="10"
+													value={formData.processingFeeRate}
+													onChange={(e) =>
+														setFormData({
+															...formData,
+															processingFeeRate: e.target.value,
+														})
+													}
+													placeholder="Enter processing fee rate"
+													className={inputClass}
+												/>
+												<p className="mt-1 text-xs text-slate-400">
+													One-time processing fee applied to loan amount
+												</p>
+											</div>
 
-							{history.length === 0 ? (
-								<div className="rounded-xl border border-slate-200 p-8 text-center">
-									<p className="text-sm font-medium text-slate-900">
-										No history yet
-									</p>
-									<p className="mt-1 text-sm text-slate-500">
-										Past rate changes will appear here.
-									</p>
+											<button
+												type="submit"
+												disabled={saving}
+												className={`${primaryButton} w-full`}>
+												{saving ? (
+													<>
+														<IconLoader2 size={16} className="animate-spin" />
+														Updating settings…
+													</>
+												) : (
+													<>
+														<IconSettings size={16} />
+														Update loan rates
+													</>
+												)}
+											</button>
+										</form>
+									</InfoCard>
 								</div>
-							) : (
-								<div className="overflow-hidden rounded-xl border border-slate-200">
-									<table className="w-full text-sm">
-										<thead className="bg-slate-50 text-xs text-slate-500">
-											<tr>
-												{[
-													"Date changed",
-													"Interest rate",
-													"Processing fee",
-													"Changed by",
-												].map((h) => (
-													<th
-														key={h}
-														scope="col"
-														className="whitespace-nowrap px-4 py-3 text-left font-medium">
-														{h}
-													</th>
-												))}
-											</tr>
-										</thead>
-										<tbody className="divide-y divide-slate-100">
-											{history.map((record) => (
-												<tr key={record._id} className="hover:bg-slate-50">
-													<td className="whitespace-nowrap px-4 py-3 text-slate-600">
-														{formatDate(record.updatedAt)}
-													</td>
-													<td className="px-4 py-3 tabular-nums text-slate-700">
-														<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-															{record.previousSettings?.interestRate ?? "—"}%
-														</span>
-													</td>
-													<td className="px-4 py-3 tabular-nums text-slate-700">
-														<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-															{record.previousSettings?.processingFeeRate ??
-																"—"}
-															%
-														</span>
-													</td>
-													<td className="px-4 py-3 text-xs text-slate-500">
-														{record.updatedBy || "Admin"}
-													</td>
+
+								{/* Impact */}
+								<InfoCard
+									title="Rate change impact"
+									description="How these rates affect loan calculations">
+									<div className="overflow-hidden rounded-xl border border-slate-200">
+										<table className="w-full text-sm">
+											<thead className="bg-slate-50 text-xs text-slate-500">
+												<tr>
+													{[
+														"Loan amount",
+														"Duration",
+														`Interest (${formData.interestRate || "0"}%)`,
+														`Processing fee (${formData.processingFeeRate || "0"}%)`,
+														"Total repayment",
+														"Monthly payment",
+													].map((h) => (
+														<th
+															key={h}
+															scope="col"
+															className="whitespace-nowrap px-4 py-3 text-left font-medium">
+															{h}
+														</th>
+													))}
 												</tr>
-											))}
-										</tbody>
-									</table>
-								</div>
-							)}
-						</InfoCard>
+											</thead>
+											<tbody className="divide-y divide-slate-100">
+												{previewRows.map((row) => (
+													<tr key={row.amount} className="hover:bg-slate-50">
+														<td className="px-4 py-3 tabular-nums text-slate-700">
+															{formatCurrency(row.amount)}
+														</td>
+														<td className="px-4 py-3 text-slate-500">
+															12 months
+														</td>
+														<td className="px-4 py-3 tabular-nums text-slate-700">
+															{formatCurrency(row.interest)}
+														</td>
+														<td className="px-4 py-3 tabular-nums text-slate-700">
+															{formatCurrency(row.fee)}
+														</td>
+														<td className="px-4 py-3 font-semibold tabular-nums text-slate-900">
+															{formatCurrency(row.total)}
+														</td>
+														<td className="px-4 py-3 tabular-nums text-slate-700">
+															{formatCurrency(row.monthly)}
+														</td>
+													</tr>
+												))}
+											</tbody>
+										</table>
+									</div>
+								</InfoCard>
+
+								{/* History */}
+								<InfoCard
+									title="Settings change history"
+									description="Track changes to loan rates over time"
+									icon={<IconHistory size={18} />}>
+									<div className="mb-3">
+										<button
+											type="button"
+											onClick={fetchHistory}
+											disabled={loadingHistory}
+											className={secondaryButton}>
+											<IconHistory
+												size={16}
+												aria-hidden="true"
+												className={loadingHistory ? "animate-spin" : ""}
+											/>
+											{loadingHistory ? "Loading history…" : "Load history"}
+										</button>
+									</div>
+
+									{history.length === 0 ? (
+										<div className="rounded-xl border border-slate-200 p-8 text-center">
+											<p className="text-sm font-medium text-slate-900">
+												No history yet
+											</p>
+											<p className="mt-1 text-sm text-slate-500">
+												Past rate changes will appear here.
+											</p>
+										</div>
+									) : (
+										<div className="overflow-hidden rounded-xl border border-slate-200">
+											<table className="w-full text-sm">
+												<thead className="bg-slate-50 text-xs text-slate-500">
+													<tr>
+														{[
+															"Date changed",
+															"Interest rate",
+															"Processing fee",
+															"Changed by",
+														].map((h) => (
+															<th
+																key={h}
+																scope="col"
+																className="whitespace-nowrap px-4 py-3 text-left font-medium">
+																{h}
+															</th>
+														))}
+													</tr>
+												</thead>
+												<tbody className="divide-y divide-slate-100">
+													{history.map((record) => (
+														<tr key={record._id} className="hover:bg-slate-50">
+															<td className="whitespace-nowrap px-4 py-3 text-slate-600">
+																{formatDate(record.updatedAt)}
+															</td>
+															<td className="px-4 py-3 tabular-nums text-slate-700">
+																<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+																	{record.previousSettings?.interestRate ?? "—"}
+																	%
+																</span>
+															</td>
+															<td className="px-4 py-3 tabular-nums text-slate-700">
+																<span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+																	{record.previousSettings?.processingFeeRate ??
+																		"—"}
+																	%
+																</span>
+															</td>
+															<td className="px-4 py-3 text-xs text-slate-500">
+																{record.updatedBy || "Admin"}
+															</td>
+														</tr>
+													))}
+												</tbody>
+											</table>
+										</div>
+									)}
+								</InfoCard>
+							</>
+						)}
 					</>
 				)}
 
@@ -883,6 +852,12 @@ export default function AdminSettingsPage() {
 									title="Change password"
 									description="Update the password used to sign in"
 									icon={<IconKey size={18} />}>
+									{profile?.passwordResetRequired && (
+										<p className="mb-3 rounded-xl bg-amber-50 p-3 text-sm text-amber-900">
+											You&apos;re using a temporary password. Please set a new
+											one now.
+										</p>
+									)}
 									<form onSubmit={changePassword} className="space-y-4">
 										<div>
 											<label

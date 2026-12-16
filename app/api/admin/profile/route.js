@@ -2,22 +2,39 @@
 export const dynamic = "force-dynamic";
 
 import { connectToDatabase } from "@/lib/mongodb";
+import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
+
+const AUTH_SECRET = process.env.NEXTAUTH_SECRET;
+
+async function getAdminToken(request) {
+	return getToken({ req: request, secret: AUTH_SECRET });
+}
+
+async function findAdmin(db, token) {
+	const or = [];
+	if (token.email) or.push({ email: token.email });
+	if (token.sub && ObjectId.isValid(token.sub)) {
+		or.push({ _id: new ObjectId(token.sub) });
+	}
+	if (or.length === 0) return null;
+	return db
+		.collection("admin_users")
+		.findOne({ $or: or }, { projection: { password: 0 } });
+}
 
 /* ---------- GET own profile ---------- */
 
 export async function GET(request) {
 	try {
-		const token = await getToken({ req: request });
+		const token = await getAdminToken(request);
 		if (!token) {
 			return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
 		}
 
 		const { db } = await connectToDatabase();
-		const user = await db
-			.collection("admin_users")
-			.findOne({ email: token.email }, { projection: { password: 0 } });
+		const user = await findAdmin(db, token);
 
 		if (!user) {
 			return NextResponse.json({ error: "Profile not found" }, { status: 404 });
@@ -33,11 +50,11 @@ export async function GET(request) {
 	}
 }
 
-/* ---------- PUT own profile (name + phone only) ---------- */
+/* ---------- PUT own profile ---------- */
 
 export async function PUT(request) {
 	try {
-		const token = await getToken({ req: request });
+		const token = await getAdminToken(request);
 		if (!token) {
 			return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
 		}
@@ -45,6 +62,10 @@ export async function PUT(request) {
 		const { name, first_name, last_name, phone } = await request.json();
 
 		const { db } = await connectToDatabase();
+		const user = await findAdmin(db, token);
+		if (!user) {
+			return NextResponse.json({ error: "Profile not found" }, { status: 404 });
+		}
 
 		const updateData = {
 			...(name && { name }),
@@ -58,13 +79,9 @@ export async function PUT(request) {
 			return NextResponse.json({ error: "Nothing to update" }, { status: 400 });
 		}
 
-		const result = await db
+		await db
 			.collection("admin_users")
-			.updateOne({ email: token.email }, { $set: updateData });
-
-		if (result.matchedCount === 0) {
-			return NextResponse.json({ error: "Profile not found" }, { status: 404 });
-		}
+			.updateOne({ _id: user._id }, { $set: updateData });
 
 		return NextResponse.json({
 			status: "success",
