@@ -2,9 +2,24 @@
 import { authenticate } from "@/lib/middleware";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObjectId } from "mongodb";
+import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 
-// app/api/investments/route.js (updated GET method)
+/* ---------- Role helpers ---------- */
+
+const INVESTMENT_VIEWER_ROLES = new Set(["super_admin", "director"]);
+
+async function getViewerRole(request) {
+	const token = await getToken({ req: request }).catch(() => null);
+	return token?.role || null;
+}
+
+function canViewAllInvestments(role) {
+	return role ? INVESTMENT_VIEWER_ROLES.has(role) : false;
+}
+
+/* ---------- GET ---------- */
+
 export async function GET(request) {
 	try {
 		const authResult = await authenticate(request);
@@ -15,16 +30,36 @@ export async function GET(request) {
 			);
 		}
 
+		const { searchParams } = new URL(request.url);
+		const wantAll = searchParams.get("all") === "true";
+		const role = authResult.role || (await getViewerRole(request));
+
 		const { db } = await connectToDatabase();
 
-		// Get investments with all fields including interest calculations
+		// Customers only see their own; directors/super admin can pass ?all=true
+		let query;
+		if (wantAll && canViewAllInvestments(role)) {
+			query = {};
+		} else if (wantAll) {
+			return NextResponse.json(
+				{ error: "You don't have permission to view all investments." },
+				{ status: 403 },
+			);
+		} else {
+			// Match both string and ObjectId userIds for compatibility
+			query = {
+				userId: {
+					$in: [authResult.userId, new ObjectId(authResult.userId)],
+				},
+			};
+		}
+
 		const investments = await db
 			.collection("investments")
-			.find({ userId: authResult.userId })
-			.project({}) // project everything
+			.find(query)
 			.toArray();
 
-		// Calculate current values with interest for any investments that might not have been updated by cron yet
+		// Project the missed-interest catch-up onto the response
 		const now = new Date();
 		const updatedInvestments = investments.map((investment) => {
 			if (
@@ -37,7 +72,6 @@ export async function GET(request) {
 				);
 
 				if (daysSinceLastCalc > 0 && investment.dailyInterestAmount) {
-					// Calculate interest for missed days
 					const missedInterest =
 						investment.dailyInterestAmount * daysSinceLastCalc;
 					investment.currentValue =
@@ -59,6 +93,8 @@ export async function GET(request) {
 	}
 }
 
+/* ---------- POST ---------- */
+
 export async function POST(request) {
 	try {
 		const authResult = await authenticate(request);
@@ -78,9 +114,23 @@ export async function POST(request) {
 			);
 		}
 
+		const numericAmount = Number(amount);
+		if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+			return NextResponse.json(
+				{ error: "Amount must be a positive number" },
+				{ status: 400 },
+			);
+		}
+
+		if (!ObjectId.isValid(investmentId)) {
+			return NextResponse.json(
+				{ error: "Invalid investment plan ID" },
+				{ status: 400 },
+			);
+		}
+
 		const { db } = await connectToDatabase();
 
-		// ✅ Convert string investmentId to ObjectId
 		const investmentPlan = await db
 			.collection("admin_investments")
 			.findOne({ _id: new ObjectId(investmentId) });
@@ -92,57 +142,66 @@ export async function POST(request) {
 			);
 		}
 
-		// Check if user has sufficient savings
+		// The user must exist, be active, and have sufficient savings
 		const user = await db
 			.collection("users")
 			.findOne({ _id: new ObjectId(authResult.userId) });
 
-		if (!user || user.savingsBalance < amount) {
+		if (!user) {
+			return NextResponse.json({ error: "User not found" }, { status: 404 });
+		}
+
+		if (user.isActive === false || user.membershipStatus === "suspended") {
+			return NextResponse.json(
+				{ error: "Your account is suspended. Contact support." },
+				{ status: 403 },
+			);
+		}
+
+		if ((user.savingsBalance || 0) < numericAmount) {
 			return NextResponse.json(
 				{ error: "Insufficient savings balance" },
 				{ status: 400 },
 			);
 		}
 
-		// Calculate daily interest rate and amount
-		const interestRate = investmentPlan.interestRate || 0; // Annual interest rate as percentage
-		const dailyInterestRate = interestRate / 100 / 365; // Convert to daily decimal rate
-		const dailyInterestAmount = amount * dailyInterestRate;
+		// Calculate daily interest
+		const interestRate = investmentPlan.interestRate || 0;
+		const dailyInterestRate = interestRate / 100 / 365;
+		const dailyInterestAmount = numericAmount * dailyInterestRate;
 
-		// Calculate maturity date if not provided in plan
-		const durationInDays = investmentPlan.durationInDays || 30; // Default to 30 days if not specified
+		const durationInDays = investmentPlan.durationInDays || 30;
 		const maturityDate = new Date();
 		maturityDate.setDate(maturityDate.getDate() + durationInDays);
 
 		const newInvestment = {
-			userId: authResult.userId, // keep as string for consistency
-			amount,
+			userId: String(authResult.userId), // keep as string for cross-route compatibility
+			amount: numericAmount,
 			investmentId: investmentPlan._id.toString(),
 			investmentName: investmentPlan.name,
 			interestRate: investmentPlan.interestRate,
 			investmentType: investmentPlan.type,
-			currentValue: amount, // Start with initial amount
-			dailyInterestRate: dailyInterestRate,
-			dailyInterestAmount: dailyInterestAmount,
+			currentValue: numericAmount,
+			dailyInterestRate,
+			dailyInterestAmount,
 			totalInterestEarned: 0,
-			lastInterestCalculation: new Date(), // Track last time interest was calculated
+			lastInterestCalculation: new Date(),
 			startDate: new Date(),
-			maturityDate: maturityDate,
+			maturityDate,
 			status: "active",
-			image: investmentPlan.image || null, // ✅ include image
+			image: investmentPlan.image || null,
 			createdAt: new Date(),
 			updatedAt: new Date(),
 		};
 
 		const result = await db.collection("investments").insertOne(newInvestment);
 
-		// Deduct from savings and update investment total
 		await db.collection("users").updateOne(
 			{ _id: new ObjectId(authResult.userId) },
 			{
 				$inc: {
-					savingsBalance: -amount,
-					totalInvestment: amount,
+					savingsBalance: -numericAmount,
+					totalInvestment: numericAmount,
 				},
 			},
 		);

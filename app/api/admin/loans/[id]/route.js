@@ -19,6 +19,9 @@ function normalizeLoan(loan) {
 		...loan,
 		duration: normalizeDuration(loan.duration),
 		durationUnit: loan.durationUnit === "days" ? "days" : "months",
+		directorApprovals: Array.isArray(loan.directorApprovals)
+			? loan.directorApprovals
+			: [],
 	};
 }
 
@@ -73,7 +76,12 @@ export async function GET(request, { params }) {
 	try {
 		const token = await getToken({ req: request });
 
-		if (!token || token.role !== "super_admin") {
+		if (
+			!token ||
+			!["super_admin", "director", "general_manager", "admin"].includes(
+				token.role,
+			)
+		) {
 			return NextResponse.json(
 				{ error: "Unauthorized. Admin access required." },
 				{ status: 403 },

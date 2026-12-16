@@ -2,6 +2,11 @@
 export const dynamic = "force-dynamic";
 
 import { connectToDatabase } from "@/lib/mongodb";
+import {
+	canApproveLoans,
+	canRejectLoans,
+	REQUIRED_DIRECTOR_APPROVALS,
+} from "@/lib/permissions";
 import { ObjectId } from "mongodb";
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
@@ -9,7 +14,6 @@ import nodemailer from "nodemailer";
 
 /* ---------- Helpers ---------- */
 
-// "5 months" / "5" / 5 / null → 5 (number) ; otherwise fallback 12
 function normalizeDuration(raw, fallback = 12) {
 	if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return raw;
 	const parsed = parseInt(String(raw ?? "").replace(/[^\d]/g, ""), 10);
@@ -21,6 +25,9 @@ function normalizeLoan(loan) {
 		...loan,
 		duration: normalizeDuration(loan.duration),
 		durationUnit: loan.durationUnit === "days" ? "days" : "months",
+		directorApprovals: Array.isArray(loan.directorApprovals)
+			? loan.directorApprovals
+			: [],
 	};
 }
 
@@ -43,7 +50,12 @@ export async function GET(request) {
 	try {
 		const token = await getToken({ req: request });
 
-		if (!token || token.role !== "super_admin") {
+		if (
+			!token ||
+			!["super_admin", "director", "general_manager", "admin"].includes(
+				token.role,
+			)
+		) {
 			return NextResponse.json(
 				{ error: "Unauthorized. Admin access required." },
 				{ status: 403 },
@@ -77,7 +89,6 @@ export async function GET(request) {
 				{ "borrowerDetails.email": { $regex: search, $options: "i" } },
 				{ "borrowerDetails.phone": { $regex: search, $options: "i" } },
 			];
-			// Only add the ObjectId search when it's a valid id
 			if (ObjectId.isValid(search)) {
 				filter.$or.push({ _id: new ObjectId(search) });
 			}
@@ -125,13 +136,18 @@ export async function GET(request) {
 	}
 }
 
-/* ---------- PATCH (status / fee / liquidate / resend) ---------- */
+/* ---------- PATCH (status / fee / liquidate / resend / approve / reject) ---------- */
 
 export async function PATCH(request) {
 	try {
 		const token = await getToken({ req: request });
 
-		if (!token || token.role !== "super_admin") {
+		if (
+			!token ||
+			!["super_admin", "director", "general_manager", "admin"].includes(
+				token.role,
+			)
+		) {
 			return NextResponse.json(
 				{ error: "Unauthorized. Admin access required." },
 				{ status: 403 },
@@ -177,7 +193,7 @@ export async function PATCH(request) {
 			);
 		}
 
-		return handleStatusUpdate(db, loan, status);
+		return handleStatusUpdate(db, loan, status, token);
 	} catch (error) {
 		console.error("PATCH /api/admin/loans error:", error);
 		return NextResponse.json(
@@ -221,42 +237,150 @@ const calculateLoanDetails = async (db, loan) => {
 	};
 };
 
-/* ---------- Action handlers ---------- */
+/* ---------- Status update with 2-director approval ---------- */
 
-async function handleStatusUpdate(db, loan, status) {
-	if (status === "approved" && loan.status !== "approved") {
-		const loanDetails = await calculateLoanDetails(db, loan);
+async function handleStatusUpdate(db, loan, status, token) {
+	// Only pending loans can be approved or rejected
+	if (loan.status !== "pending") {
+		return NextResponse.json(
+			{ error: `Loan is already ${loan.status} and can't be updated.` },
+			{ status: 400 },
+		);
+	}
+
+	if (status === "rejected") {
+		if (!canRejectLoans(token.role)) {
+			return NextResponse.json(
+				{ error: "Only directors or super admin can reject loans." },
+				{ status: 403 },
+			);
+		}
 
 		await db.collection("loans").updateOne(
 			{ _id: loan._id },
 			{
 				$set: {
-					status,
-					loanDetails,
+					status: "rejected",
 					updatedAt: new Date(),
 				},
 			},
 		);
 
-		await db
-			.collection("users")
-			.updateOne(
-				{ _id: new ObjectId(loan.userId) },
-				{ $inc: { totalLoans: Number(loan.loanAmount) } },
-			);
-
-		await sendLoanApprovalEmail({ ...loan, loanDetails });
-	} else {
-		await db
-			.collection("loans")
-			.updateOne(
-				{ _id: loan._id },
-				{ $set: { status, updatedAt: new Date() } },
-			);
+		return NextResponse.json({
+			status: "success",
+			message: "Loan rejected.",
+		});
 	}
 
+	if (status !== "approved") {
+		return NextResponse.json(
+			{ error: "Invalid status update." },
+			{ status: 400 },
+		);
+	}
+
+	if (!canApproveLoans(token.role)) {
+		return NextResponse.json(
+			{ error: "Only directors or super admin can approve loans." },
+			{ status: 403 },
+		);
+	}
+
+	// Super admin finalizes on a single approval
+	if (token.role === "super_admin") {
+		return finalizeLoanApproval(db, loan, {
+			directorId: token.sub || token.id || "super_admin",
+			directorName: token.name || "Super Admin",
+			directorEmail: token.email || "",
+			role: "super_admin",
+		});
+	}
+
+	// Director: record an approval, then check the threshold
+	const directorId = token.sub || token.id || token.email;
+	const existing = loan.directorApprovals || [];
+	const already = existing.some((a) => a.directorId === directorId);
+
+	if (already) {
+		return NextResponse.json(
+			{ error: "You have already approved this loan." },
+			{ status: 409 },
+		);
+	}
+
+	const approvals = [
+		...existing,
+		{
+			directorId,
+			directorName: token.name || token.email || "Director",
+			directorEmail: token.email || "",
+			role: "director",
+			approvedAt: new Date(),
+		},
+	];
+
+	// Not enough approvals yet — persist the partial list, keep status pending
+	if (approvals.length < REQUIRED_DIRECTOR_APPROVALS) {
+		await db.collection("loans").updateOne(
+			{ _id: loan._id },
+			{
+				$set: {
+					directorApprovals: approvals,
+					updatedAt: new Date(),
+				},
+			},
+		);
+
+		return NextResponse.json({
+			status: "success",
+			approvalsRecorded: approvals.length,
+			approvalsRequired: REQUIRED_DIRECTOR_APPROVALS,
+			fullyApproved: false,
+			message: `Approval recorded (${approvals.length} of ${REQUIRED_DIRECTOR_APPROVALS}). Waiting for another director.`,
+		});
+	}
+
+	// Threshold reached — finalize
+	return finalizeLoanApproval(db, loan, {
+		directorApprovals: approvals,
+	});
+}
+
+// Applies the actual approval side effects (loan details, totalLoans, email)
+async function finalizeLoanApproval(db, loan, approvalInfo) {
+	const loanDetails = await calculateLoanDetails(db, loan);
+
+	const approvals = approvalInfo?.directorApprovals || [
+		...(loan.directorApprovals || []),
+		approvalInfo,
+	];
+
+	await db.collection("loans").updateOne(
+		{ _id: loan._id },
+		{
+			$set: {
+				status: "approved",
+				loanDetails,
+				directorApprovals: approvals,
+				updatedAt: new Date(),
+			},
+		},
+	);
+
+	await db
+		.collection("users")
+		.updateOne(
+			{ _id: new ObjectId(loan.userId) },
+			{ $inc: { totalLoans: Number(loan.loanAmount) } },
+		);
+
+	await sendLoanApprovalEmail({ ...loan, loanDetails });
+
 	return NextResponse.json({
-		message: "Loan status updated successfully",
+		status: "success",
+		fullyApproved: true,
+		approvalsRecorded: approvals.length,
+		message: "Loan fully approved.",
 	});
 }
 
@@ -283,7 +407,6 @@ export async function DELETE(request) {
 			);
 		}
 
-		// Reject the whole request if any id is malformed
 		const invalid = rawIds.filter((id) => !ObjectId.isValid(id));
 		if (invalid.length > 0) {
 			return NextResponse.json(
@@ -316,6 +439,7 @@ export async function DELETE(request) {
 		);
 	}
 }
+
 async function handleProcessingFeeUpdate(db, loan, processingFeePaid) {
 	if (typeof processingFeePaid !== "boolean") {
 		return NextResponse.json(
@@ -348,7 +472,6 @@ async function handleAdminLiquidation(db, loan) {
 		);
 	}
 
-	// Ensure details exist before reading remainingBalance
 	const details = hasCompleteLoanDetails(loan)
 		? loan.loanDetails
 		: await calculateLoanDetails(db, loan);
