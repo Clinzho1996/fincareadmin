@@ -2,13 +2,58 @@
 export const dynamic = "force-dynamic";
 
 import { connectToDatabase } from "@/lib/mongodb";
+import { PERMISSIONS, hasPermissionWithDb } from "@/lib/permissions";
 import { ObjectId } from "mongodb";
+import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
 
-// GET all admin investments
-export async function GET() {
+/* ---------- Auth + permission helper ---------- */
+
+async function getAdminRole(request) {
+	const token = await getToken({ req: request }).catch(() => null);
+	return token?.role || null;
+}
+
+async function requirePermission(request, db, permission) {
+	const role = await getAdminRole(request);
+	if (!role) {
+		return { error: "Unauthorized", status: 403 };
+	}
+	const allowed = await hasPermissionWithDb(db, role, permission);
+	if (!allowed) {
+		return {
+			error: "You don't have permission to perform this action.",
+			status: 403,
+		};
+	}
+	return { role };
+}
+
+/* ---------- GET ---------- */
+
+export async function GET(request) {
 	try {
 		const { db } = await connectToDatabase();
+
+		const role = await getAdminRole(request);
+		if (!role) {
+			return NextResponse.json({ error: "Unauthorized" }, { status: 403 });
+		}
+
+		// Any role that can view investments, approve them, or manage auctions
+		// can see the plan catalogue
+		const canViewPlans =
+			(await hasPermissionWithDb(db, role, PERMISSIONS.INVESTMENTS_VIEW)) ||
+			(await hasPermissionWithDb(db, role, PERMISSIONS.INVESTMENTS_APPROVE)) ||
+			(await hasPermissionWithDb(db, role, PERMISSIONS.AUCTIONS_MANAGE));
+
+		if (!canViewPlans) {
+			return NextResponse.json(
+				{ error: "You don't have permission to view investment plans." },
+				{ status: 403 },
+			);
+		}
+
 		const investments = await db
 			.collection("real_estate_investments")
 			.find({})
@@ -19,14 +64,26 @@ export async function GET() {
 		console.error("GET /api/admin/investments error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// POST: create new investment (admin)
+/* ---------- POST ---------- */
+
 export async function POST(request) {
 	try {
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.INVESTMENTS_APPROVE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
+		}
+
 		const formData = await request.formData();
 
 		const name = formData.get("name");
@@ -39,20 +96,15 @@ export async function POST(request) {
 		if (!name || !unitPrice || !interestRate || !type || !maturityDate) {
 			return NextResponse.json(
 				{ error: "Missing required fields" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
-		const { db } = await connectToDatabase();
-
 		let imageData = null;
 
-		// Handle image upload if provided - store as base64
 		if (imageFile && imageFile instanceof File) {
 			const bytes = await imageFile.arrayBuffer();
 			const buffer = Buffer.from(bytes);
-
-			// Convert to base64
 			imageData = `data:${imageFile.type};base64,${buffer.toString("base64")}`;
 		}
 
@@ -63,6 +115,7 @@ export async function POST(request) {
 			type,
 			maturityDate: new Date(maturityDate),
 			image: imageData,
+			createdBy: auth.role || null,
 			createdAt: new Date(),
 			updatedAt: new Date(),
 		};
@@ -77,20 +130,32 @@ export async function POST(request) {
 				investmentId: result.insertedId,
 				investment: newInvestment,
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("POST /api/admin/investments error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// PUT: update existing investment by ID
+/* ---------- PUT ---------- */
+
 export async function PUT(request) {
 	try {
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.INVESTMENTS_APPROVE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
+		}
+
 		const formData = await request.formData();
 
 		const id = formData.get("id");
@@ -101,14 +166,12 @@ export async function PUT(request) {
 		const maturityDate = formData.get("maturityDate");
 		const imageFile = formData.get("image");
 
-		if (!id) {
+		if (!id || !ObjectId.isValid(id)) {
 			return NextResponse.json(
-				{ error: "Investment ID is required" },
-				{ status: 400 }
+				{ error: "Valid investment ID is required" },
+				{ status: 400 },
 			);
 		}
-
-		const { db } = await connectToDatabase();
 
 		const updateData = { updatedAt: new Date() };
 		if (name) updateData.name = name;
@@ -117,12 +180,11 @@ export async function PUT(request) {
 		if (type) updateData.type = type;
 		if (maturityDate) updateData.maturityDate = new Date(maturityDate);
 
-		// Handle image update if provided
 		if (imageFile && imageFile instanceof File) {
 			const bytes = await imageFile.arrayBuffer();
 			const buffer = Buffer.from(bytes);
 			updateData.image = `data:${imageFile.type};base64,${buffer.toString(
-				"base64"
+				"base64",
 			)}`;
 		}
 
@@ -133,7 +195,7 @@ export async function PUT(request) {
 		if (result.matchedCount === 0) {
 			return NextResponse.json(
 				{ error: "Investment not found" },
-				{ status: 404 }
+				{ status: 404 },
 			);
 		}
 
@@ -142,25 +204,36 @@ export async function PUT(request) {
 		console.error("PUT /api/admin/investments error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
 
-// DELETE: remove investment by ID
+/* ---------- DELETE ---------- */
+
 export async function DELETE(request) {
 	try {
+		const { db } = await connectToDatabase();
+
+		const auth = await requirePermission(
+			request,
+			db,
+			PERMISSIONS.INVESTMENTS_APPROVE,
+		);
+		if (auth.error) {
+			return NextResponse.json({ error: auth.error }, { status: auth.status });
+		}
+
 		const { searchParams } = new URL(request.url);
 		const id = searchParams.get("id");
 
-		if (!id) {
+		if (!id || !ObjectId.isValid(id)) {
 			return NextResponse.json(
-				{ error: "Investment ID is required" },
-				{ status: 400 }
+				{ error: "Valid investment ID is required" },
+				{ status: 400 },
 			);
 		}
 
-		const { db } = await connectToDatabase();
 		const result = await db
 			.collection("real_estate_investments")
 			.deleteOne({ _id: new ObjectId(id) });
@@ -168,7 +241,7 @@ export async function DELETE(request) {
 		if (result.deletedCount === 0) {
 			return NextResponse.json(
 				{ error: "Investment not found" },
-				{ status: 404 }
+				{ status: 404 },
 			);
 		}
 
@@ -177,7 +250,7 @@ export async function DELETE(request) {
 		console.error("DELETE /api/admin/investments error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
