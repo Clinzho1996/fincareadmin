@@ -31,7 +31,12 @@ import {
 	TableHeader,
 	TableRow,
 } from "@/components/ui/table";
-import { IconPlus } from "@tabler/icons-react";
+import {
+	IconDownload,
+	IconLoader2,
+	IconPlus,
+	IconTrash,
+} from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
 import { useState } from "react";
 import { toast } from "react-toastify";
@@ -40,6 +45,56 @@ import { Auction } from "./auction-column";
 interface AuctionDataTableProps<TData, TValue> {
 	columns: ColumnDef<TData, TValue>[];
 	data: TData[];
+}
+
+/* ---------- CSV export ---------- */
+
+const csvEscape = (value: unknown): string => {
+	const text = value === undefined || value === null ? "" : String(value);
+	if (/[",\n\r]|^\s|\s$/.test(text)) {
+		return `"${text.replace(/"/g, '""')}"`;
+	}
+	return text;
+};
+
+const CSV_COLUMNS: {
+	header: string;
+	value: (a: any) => unknown;
+}[] = [
+	{ header: "Auction ID", value: (a) => a._id },
+	{ header: "Type", value: (a) => a.type },
+	{ header: "Auction name", value: (a) => a.auctionName },
+	{ header: "Investment name", value: (a) => a.investmentName ?? a.name },
+	{ header: "Description", value: (a) => a.description },
+	{ header: "Amount", value: (a) => a.amount ?? a.investmentAmount },
+	{ header: "Unit price", value: (a) => a.unitPrice },
+	{ header: "Interest rate", value: (a) => a.interestRate },
+	{ header: "Reserve price", value: (a) => a.reservePrice },
+	{ header: "Current bid", value: (a) => a.currentBid },
+	{ header: "Duration (days)", value: (a) => a.duration },
+	{ header: "Status", value: (a) => a.status },
+	{ header: "Start date", value: (a) => a.startDate },
+	{ header: "End date", value: (a) => a.endDate },
+	{ header: "Created at", value: (a) => a.createdAt },
+];
+
+function downloadAuctionsCsv(auctions: any[]) {
+	const header = CSV_COLUMNS.map((col) => csvEscape(col.header)).join(",");
+	const rows = auctions.map((auction) =>
+		CSV_COLUMNS.map((col) => csvEscape(col.value(auction))).join(","),
+	);
+	const csv = "\uFEFF" + [header, ...rows].join("\r\n");
+
+	const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	const stamp = new Date().toISOString().slice(0, 10);
+	link.href = url;
+	link.download = `auctions-${stamp}.csv`;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	URL.revokeObjectURL(url);
 }
 
 export function AuctionDataTable<TData, TValue>({
@@ -58,6 +113,10 @@ export function AuctionDataTable<TData, TValue>({
 	const [isCreateModalOpen, setCreateModalOpen] = useState(false);
 	const [isLoading, setIsLoading] = useState(false);
 
+	// Bulk actions
+	const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
+	const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+
 	// Form state
 	const [formData, setFormData] = useState({
 		name: "",
@@ -73,7 +132,7 @@ export function AuctionDataTable<TData, TValue>({
 	});
 
 	const handleInputChange = (
-		e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
+		e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>,
 	) => {
 		const { name, value } = e.target;
 		setFormData((prev) => ({ ...prev, [name]: value }));
@@ -186,6 +245,8 @@ export function AuctionDataTable<TData, TValue>({
 	const table = useReactTable({
 		data,
 		columns,
+		// Keeps selection on the right auction after a delete or refresh
+		getRowId: (row, index) => (row as { _id?: string })._id ?? String(index),
 		state: {
 			sorting,
 			columnFilters,
@@ -204,11 +265,85 @@ export function AuctionDataTable<TData, TValue>({
 		getSortedRowModel: getSortedRowModel(),
 	});
 
+	const selectedRows = table.getFilteredSelectedRowModel().rows;
+	const selectedCount = selectedRows.length;
+
+	/* ---------- Bulk actions ---------- */
+
+	const handleExportSelected = () => {
+		const selectedAuctions = selectedRows.map((row) => row.original);
+		if (selectedAuctions.length === 0) {
+			toast.error("Select at least one auction to export.");
+			return;
+		}
+		downloadAuctionsCsv(selectedAuctions);
+		toast.success(
+			`Exported ${selectedAuctions.length} auction${selectedAuctions.length === 1 ? "" : "s"}.`,
+		);
+	};
+
+	const openBulkDelete = () => {
+		const ids = selectedRows
+			.map((row) => (row.original as { _id?: string })._id)
+			.filter((id): id is string => Boolean(id));
+		if (ids.length === 0) {
+			toast.error("Select at least one auction to delete.");
+			return;
+		}
+		setBulkDeleteIds(ids);
+	};
+
+	const closeBulkDelete = () => {
+		if (!isBulkDeleting) setBulkDeleteIds(null);
+	};
+
+	const handleBulkDelete = async () => {
+		if (!bulkDeleteIds || bulkDeleteIds.length === 0 || isBulkDeleting) return;
+		if (!accessToken) {
+			toast.error("Your session has expired. Sign in again.");
+			return;
+		}
+
+		setIsBulkDeleting(true);
+		const results = await Promise.allSettled(
+			bulkDeleteIds.map((id) =>
+				fetch(`/api/admin/auctions?auctionId=${encodeURIComponent(id)}`, {
+					method: "DELETE",
+					headers: { Authorization: `Bearer ${accessToken}` },
+				}).then((res) => {
+					if (!res.ok) throw new Error("Failed to delete auction");
+					return res;
+				}),
+			),
+		);
+
+		const failedIds = bulkDeleteIds.filter(
+			(_, i) => results[i].status === "rejected",
+		);
+		const deletedCount = bulkDeleteIds.length - failedIds.length;
+
+		if (deletedCount > 0) {
+			toast.success(
+				`Deleted ${deletedCount} auction${deletedCount === 1 ? "" : "s"}.`,
+			);
+		}
+		if (failedIds.length > 0) {
+			toast.error(
+				`Couldn't delete ${failedIds.length} auction${failedIds.length === 1 ? "" : "s"}.`,
+			);
+		}
+
+		setRowSelection({});
+		setIsBulkDeleting(false);
+		setBulkDeleteIds(null);
+		await fetchAuctions();
+	};
+
 	return (
 		<>
 			<div className="rounded-lg border-[1px] py-0">
-				<div className="p-3 flex flex-row justify-between border-b-[1px] border-[#E2E4E9] bg-white items-center gap-20 max-w-full rounded-lg">
-					<div className="p-3 flex flex-row justify-start items-center gap-3 w-full">
+				<div className="p-3 flex flex-col gap-3 border-b-[1px] border-[#E2E4E9] bg-white lg:flex-row lg:justify-between lg:items-center">
+					<div className="p-3 flex budget flex-row justify-start items-center gap-3">
 						<Input
 							placeholder="Search auctions..."
 							value={globalFilter}
@@ -216,12 +351,32 @@ export function AuctionDataTable<TData, TValue>({
 							className="focus:border-none bg-[#F9FAFB] w-full"
 						/>
 					</div>
-					<Button
-						className="bg-primary-1 text-white font-inter"
-						onClick={() => setCreateModalOpen(true)}
-						disabled={isLoading}>
-						<IconPlus /> Create Auction
-					</Button>
+					<div className="flex flex-wrap items-center gap-2">
+						{selectedCount > 0 && (
+							<>
+								<Button
+									type="button"
+									onClick={handleExportSelected}
+									className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+									<IconDownload size={18} />
+									Export ({selectedCount})
+								</Button>
+								<Button
+									type="button"
+									onClick={openBulkDelete}
+									className="inline-flex h-10 flex-row items-center gap-2 whitespace-nowrap rounded-lg border border-red bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red">
+									<IconTrash size={18} />
+									Delete ({selectedCount})
+								</Button>
+							</>
+						)}
+						<Button
+							className="bg-primary-1 text-white font-inter"
+							onClick={() => setCreateModalOpen(true)}
+							disabled={isLoading}>
+							<IconPlus /> Create Auction
+						</Button>
+					</div>
 				</div>
 
 				<Table>
@@ -235,8 +390,8 @@ export function AuctionDataTable<TData, TValue>({
 												? null
 												: flexRender(
 														header.column.columnDef.header,
-														header.getContext()
-												  )}
+														header.getContext(),
+													)}
 										</TableHead>
 									);
 								})}
@@ -248,12 +403,13 @@ export function AuctionDataTable<TData, TValue>({
 							table.getRowModel().rows.map((row) => (
 								<TableRow
 									key={row.id}
-									data-state={row.getIsSelected() && "selected"}>
+									data-state={row.getIsSelected() && "selected"}
+									className={row.getIsSelected() ? "bg-sky-50" : ""}>
 									{row.getVisibleCells().map((cell) => (
 										<TableCell key={cell.id}>
 											{flexRender(
 												cell.column.columnDef.cell,
-												cell.getContext()
+												cell.getContext(),
 											)}
 										</TableCell>
 									))}
@@ -273,8 +429,8 @@ export function AuctionDataTable<TData, TValue>({
 
 				<div className="flex items-center justify-between bg-white rounded-lg py-3 px-2 border-t-[1px] border-gray-300 mt-2">
 					<div className="flex-1 text-xs text-primary-6 text-muted-foreground">
-						{table.getFilteredSelectedRowModel().rows.length} of{" "}
-						{table.getFilteredRowModel().rows.length} row(s) selected.
+						{selectedCount} of {table.getFilteredRowModel().rows.length} row(s)
+						selected.
 					</div>
 					<div className="flex items-center space-x-10 lg:space-x-10 gap-3">
 						<div className="flex items-center space-x-4 gap-2">
@@ -521,6 +677,43 @@ export function AuctionDataTable<TData, TValue>({
 					</div>
 				</div>
 			</Modal>
+
+			{/* Bulk delete confirmation */}
+			{bulkDeleteIds && (
+				<Modal isOpen onClose={closeBulkDelete} title="Delete auctions">
+					<div className="w-full pt-3 font-inter md:w-[440px]">
+						<p className="text-sm text-slate-700">
+							Delete{" "}
+							<strong>
+								{bulkDeleteIds.length} auction
+								{bulkDeleteIds.length === 1 ? "" : "s"}
+							</strong>
+							? This can&apos;t be undone.
+						</p>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<Button
+								type="button"
+								onClick={closeBulkDelete}
+								disabled={isBulkDeleting}
+								className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
+								Cancel
+							</Button>
+							<Button
+								type="button"
+								onClick={handleBulkDelete}
+								disabled={isBulkDeleting}
+								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red disabled:cursor-not-allowed disabled:opacity-50">
+								{isBulkDeleting && (
+									<IconLoader2 size={16} className="animate-spin" />
+								)}
+								{isBulkDeleting
+									? "Deleting..."
+									: `Delete ${bulkDeleteIds.length}`}
+							</Button>
+						</div>
+					</div>
+				</Modal>
+			)}
 		</>
 	);
 }

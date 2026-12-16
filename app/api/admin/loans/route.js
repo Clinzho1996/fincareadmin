@@ -260,6 +260,62 @@ async function handleStatusUpdate(db, loan, status) {
 	});
 }
 
+/* ---------- DELETE (bulk) ---------- */
+
+export async function DELETE(request) {
+	try {
+		const token = await getToken({ req: request });
+
+		if (!token || token.role !== "super_admin") {
+			return NextResponse.json(
+				{ error: "Unauthorized. Admin access required." },
+				{ status: 403 },
+			);
+		}
+
+		const body = await request.json().catch(() => null);
+		const rawIds = body?.loanIds;
+
+		if (!Array.isArray(rawIds) || rawIds.length === 0) {
+			return NextResponse.json(
+				{ error: "loanIds must be a non-empty array" },
+				{ status: 400 },
+			);
+		}
+
+		// Reject the whole request if any id is malformed
+		const invalid = rawIds.filter((id) => !ObjectId.isValid(id));
+		if (invalid.length > 0) {
+			return NextResponse.json(
+				{ error: "One or more loan IDs are invalid" },
+				{ status: 400 },
+			);
+		}
+
+		const { db } = await connectToDatabase();
+		const objectIds = rawIds.map((id) => new ObjectId(id));
+
+		const result = await db.collection("loans").deleteMany({
+			_id: { $in: objectIds },
+		});
+
+		const deletedCount = result.deletedCount || 0;
+		const failedCount = rawIds.length - deletedCount;
+
+		return NextResponse.json({
+			status: "success",
+			deletedCount,
+			failedCount,
+			message: `Deleted ${deletedCount} loan${deletedCount === 1 ? "" : "s"}.`,
+		});
+	} catch (error) {
+		console.error("DELETE /api/admin/loans error:", error);
+		return NextResponse.json(
+			{ error: "Internal server error" },
+			{ status: 500 },
+		);
+	}
+}
 async function handleProcessingFeeUpdate(db, loan, processingFeePaid) {
 	if (typeof processingFeePaid !== "boolean") {
 		return NextResponse.json(

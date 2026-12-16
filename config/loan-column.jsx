@@ -1,22 +1,26 @@
 // app/admin/loans/page.jsx
 "use client";
 
+import Modal from "@/components/Modal";
 import {
 	IconAlertCircle,
 	IconCheck,
 	IconChevronLeft,
 	IconChevronRight,
 	IconDots,
+	IconDownload,
 	IconEye,
 	IconFileText,
+	IconLoader2,
 	IconMail,
 	IconRefresh,
 	IconSearch,
+	IconTrash,
 	IconUserDollar,
 	IconX,
 } from "@tabler/icons-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 
 /* ---------- Design tokens ---------- */
@@ -33,7 +37,7 @@ const STATUS_STYLES = {
 	approved: "bg-emerald-50 text-emerald-700 ring-emerald-600/20",
 	pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
 	payment_pending: "bg-amber-50 text-amber-800 ring-amber-600/20",
-	rejected: "bg-red-50 text-red-700 ring-red-600/20",
+	rejected: "bg-red text-white ring-red-600/20",
 	active: "bg-sky-50 text-sky-700 ring-sky-600/20",
 	completed: "bg-violet-50 text-violet-700 ring-violet-600/20",
 	liquidated: "bg-slate-100 text-slate-600 ring-slate-500/20",
@@ -69,7 +73,7 @@ function FeeBadge({ paid }) {
 			Paid
 		</span>
 	) : (
-		<span className="inline-flex items-center gap-1.5 rounded-full bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 ring-1 ring-inset ring-red-600/20">
+		<span className="inline-flex items-center gap-1.5 rounded-full bg-red px-2.5 py-1 text-xs font-medium text-white ring-1 ring-inset ring-red-600/20">
 			<span
 				aria-hidden="true"
 				className="h-1.5 w-1.5 rounded-full bg-current"
@@ -83,7 +87,7 @@ function ErrorBanner({ message, onRetry }) {
 	return (
 		<div
 			role="alert"
-			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+			className="flex flex-wrap items-center gap-3 rounded-xl border border-red-200 bg-red p-3 text-sm text-red-800">
 			<IconAlertCircle size={18} aria-hidden="true" />
 			<p className="flex-1">{message}</p>
 			<button type="button" onClick={onRetry} className={secondaryButton}>
@@ -96,7 +100,7 @@ function ErrorBanner({ message, onRetry }) {
 function MenuItem({ icon, children, onClick, tone = "default" }) {
 	const toneClass =
 		tone === "danger"
-			? "text-red-600 hover:bg-red-50"
+			? "text-red-600 hover:bg-red"
 			: tone === "success"
 				? "text-emerald-700 hover:bg-emerald-50"
 				: "text-slate-700 hover:bg-slate-100";
@@ -110,6 +114,21 @@ function MenuItem({ icon, children, onClick, tone = "default" }) {
 			</span>
 			{children}
 		</button>
+	);
+}
+
+function SelectAllCheckbox({ checked, indeterminate, onChange }) {
+	return (
+		<input
+			type="checkbox"
+			aria-label="Select all loans on this page"
+			checked={checked}
+			ref={(el) => {
+				if (el) el.indeterminate = indeterminate;
+			}}
+			onChange={(e) => onChange(e.target.checked)}
+			className="h-4 w-4 cursor-pointer rounded border-slate-300 text-[#126aa1] focus:ring-2 focus:ring-[#126aa1]/30"
+		/>
 	);
 }
 
@@ -152,6 +171,73 @@ const durationLabel = (loan) => {
 	return loan.durationUnit === "days" ? `${n} days` : `${n} months`;
 };
 
+/* ---------- CSV export ---------- */
+
+const csvEscape = (value) => {
+	const text = value === undefined || value === null ? "" : String(value);
+	if (/[",\n\r]|^\s|\s$/.test(text)) {
+		return `"${text.replace(/"/g, '""')}"`;
+	}
+	return text;
+};
+
+const CSV_COLUMNS = [
+	{ header: "Loan ID", value: (l) => l._id },
+	{ header: "Applicant", value: (l) => l.borrowerDetails?.fullName },
+	{ header: "Email", value: (l) => l.borrowerDetails?.email },
+	{ header: "Phone", value: (l) => l.borrowerDetails?.phone },
+	{ header: "Gender", value: (l) => l.borrowerDetails?.gender },
+	{ header: "Loan amount", value: (l) => Number(l.loanAmount) || 0 },
+	{
+		header: "Interest",
+		value: (l) => Number(l.loanDetails?.interestAmount) || 0,
+	},
+	{
+		header: "Processing fee",
+		value: (l) => Number(l.loanDetails?.processingFee) || 0,
+	},
+	{
+		header: "Total amount",
+		value: (l) => Number(l.loanDetails?.totalLoanAmount) || 0,
+	},
+	{
+		header: "Monthly installment",
+		value: (l) => Number(l.loanDetails?.monthlyInstallment) || 0,
+	},
+	{
+		header: "Remaining balance",
+		value: (l) => Number(l.loanDetails?.remainingBalance) || 0,
+	},
+	{
+		header: "Fee paid",
+		value: (l) => (l.loanDetails?.processingFeePaid === true ? "Yes" : "No"),
+	},
+	{ header: "Duration", value: (l) => durationLabel(l) },
+	{ header: "Purpose", value: (l) => l.purpose },
+	{ header: "Status", value: (l) => l.status },
+	{ header: "Applied", value: (l) => l.createdAt },
+	{ header: "Last updated", value: (l) => l.updatedAt },
+];
+
+function downloadLoansCsv(loans) {
+	const header = CSV_COLUMNS.map((col) => csvEscape(col.header)).join(",");
+	const rows = loans.map((loan) =>
+		CSV_COLUMNS.map((col) => csvEscape(col.value(loan))).join(","),
+	);
+	const csv = "\uFEFF" + [header, ...rows].join("\r\n");
+
+	const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	const stamp = new Date().toISOString().slice(0, 10);
+	link.href = url;
+	link.download = `loans-${stamp}.csv`;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	URL.revokeObjectURL(url);
+}
+
 /* ---------- Page ---------- */
 
 const AdminLoansDashboard = () => {
@@ -166,6 +252,11 @@ const AdminLoansDashboard = () => {
 	const [error, setError] = useState("");
 	const [actionDropdownOpen, setActionDropdownOpen] = useState(null);
 	const [isProcessingAction, setIsProcessingAction] = useState(false);
+
+	// Selection + bulk actions
+	const [selectedIds, setSelectedIds] = useState(() => new Set());
+	const [bulkDeleteIds, setBulkDeleteIds] = useState(null);
+	const [isBulkDeleting, setIsBulkDeleting] = useState(false);
 
 	const dropdownRef = useRef(null);
 	useEffect(() => {
@@ -233,6 +324,112 @@ const AdminLoansDashboard = () => {
 			fetchLoans();
 		}
 	};
+
+	/* ---------- Selection helpers ---------- */
+
+	const visibleIds = useMemo(() => loans.map((l) => l._id), [loans]);
+
+	// Drop selections for loans no longer on the page after a refetch
+	useEffect(() => {
+		setSelectedIds((prev) => {
+			const next = new Set();
+			for (const id of prev) {
+				if (visibleIds.includes(id)) next.add(id);
+			}
+			return next;
+		});
+	}, [visibleIds]);
+
+	const selectedCount = selectedIds.size;
+	const allVisibleSelected =
+		visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+	const someVisibleSelected =
+		!allVisibleSelected && visibleIds.some((id) => selectedIds.has(id));
+
+	const toggleOne = (id) => {
+		setSelectedIds((prev) => {
+			const next = new Set(prev);
+			if (next.has(id)) next.delete(id);
+			else next.add(id);
+			return next;
+		});
+	};
+
+	const toggleAllVisible = (checked) => {
+		setSelectedIds((prev) => {
+			const next = new Set(prev);
+			if (checked) visibleIds.forEach((id) => next.add(id));
+			else visibleIds.forEach((id) => next.delete(id));
+			return next;
+		});
+	};
+
+	/* ---------- Bulk actions ---------- */
+
+	const handleExportSelected = () => {
+		const selectedLoans = loans.filter((l) => selectedIds.has(l._id));
+		if (selectedLoans.length === 0) {
+			toast.error("Select at least one loan to export.");
+			return;
+		}
+		downloadLoansCsv(selectedLoans);
+		toast.success(
+			`Exported ${selectedLoans.length} loan${selectedLoans.length === 1 ? "" : "s"}.`,
+		);
+	};
+
+	const openBulkDelete = () => {
+		if (selectedIds.size === 0) {
+			toast.error("Select at least one loan to delete.");
+			return;
+		}
+		setBulkDeleteIds(Array.from(selectedIds));
+	};
+
+	const closeBulkDelete = () => {
+		if (!isBulkDeleting) setBulkDeleteIds(null);
+	};
+
+	const handleBulkDelete = async () => {
+		if (!bulkDeleteIds || bulkDeleteIds.length === 0 || isBulkDeleting) return;
+
+		setIsBulkDeleting(true);
+		try {
+			const response = await fetch("/api/admin/loans", {
+				method: "DELETE",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ loanIds: bulkDeleteIds }),
+			});
+			const body = await response.json().catch(() => null);
+
+			if (!response.ok || body?.status !== "success") {
+				throw new Error(body?.error || "Failed to delete loans");
+			}
+
+			const deleted = Number(body.deletedCount) || 0;
+			const failed = Number(body.failedCount) || 0;
+
+			if (deleted > 0) {
+				toast.success(`Deleted ${deleted} loan${deleted === 1 ? "" : "s"}.`);
+			}
+			if (failed > 0) {
+				toast.error(
+					`Couldn't delete ${failed} loan${failed === 1 ? "" : "s"}.`,
+				);
+			}
+
+			setSelectedIds(new Set());
+			setBulkDeleteIds(null);
+			fetchLoans();
+		} catch (err) {
+			console.error("Error deleting loans:", err);
+			toast.error(err.message || "Failed to delete loans");
+		} finally {
+			setIsBulkDeleting(false);
+		}
+	};
+
+	/* ---------- Single-row actions (unchanged) ---------- */
 
 	const handleStatusUpdate = async (loanId, newStatus) => {
 		try {
@@ -381,8 +578,8 @@ const AdminLoansDashboard = () => {
 						</p>
 					</div>
 
-					<div className="flex w-full items-center gap-2 lg:ml-auto">
-						<div className="flex h-11 w-full p-1 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10 sm:w-84">
+					<div className="flex w-full flex-wrap items-center gap-2 lg:ml-auto">
+						<div className="flex flex-row justify-between w-[500px] h-11 p-1 items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 transition focus-within:border-[#126aa1] focus-within:bg-white focus-within:ring-4 focus-within:ring-[#126aa1]/10">
 							<IconSearch
 								size={18}
 								aria-hidden="true"
@@ -451,6 +648,30 @@ const AdminLoansDashboard = () => {
 							/>
 							Refresh
 						</button>
+						{selectedCount > 0 && (
+							<div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+								<p className="mr-auto text-sm text-slate-600">
+									<span className="font-semibold text-slate-900">
+										{selectedCount}
+									</span>{" "}
+									loan{selectedCount === 1 ? "" : "s"} selected
+								</p>
+								<button
+									type="button"
+									onClick={handleExportSelected}
+									className={`${buttonBase} h-9 border border-slate-200 bg-white px-3 text-slate-700 enabled:hover:bg-slate-50`}>
+									<IconDownload size={16} />
+									Export ({selectedCount})
+								</button>
+								<button
+									type="button"
+									onClick={openBulkDelete}
+									className={`${buttonBase} h-9 border border-red-200 bg-white px-3 text-red-700 enabled:hover:bg-red`}>
+									<IconTrash size={16} />
+									Delete ({selectedCount})
+								</button>
+							</div>
+						)}
 					</div>
 				</div>
 
@@ -459,6 +680,13 @@ const AdminLoansDashboard = () => {
 						<table className="w-full text-sm">
 							<thead className="bg-slate-50 text-xs text-slate-500">
 								<tr>
+									<th scope="col" className="w-10 px-4 py-3 text-left">
+										<SelectAllCheckbox
+											checked={allVisibleSelected}
+											indeterminate={someVisibleSelected}
+											onChange={toggleAllVisible}
+										/>
+									</th>
 									{[
 										"Applicant",
 										"Loan details",
@@ -482,7 +710,7 @@ const AdminLoansDashboard = () => {
 								{isLoading ? (
 									Array.from({ length: 5 }).map((_, i) => (
 										<tr key={i}>
-											{Array.from({ length: 6 }).map((_, j) => (
+											{Array.from({ length: 7 }).map((_, j) => (
 												<td key={j} className="px-4 py-3">
 													<div className="h-4 w-3/4 animate-pulse rounded bg-slate-100 motion-reduce:animate-none" />
 												</td>
@@ -491,7 +719,7 @@ const AdminLoansDashboard = () => {
 									))
 								) : loans.length === 0 ? (
 									<tr>
-										<td colSpan={6} className="h-40 text-center">
+										<td colSpan={7} className="h-40 text-center">
 											<p className="text-sm font-medium text-slate-900">
 												No loans found
 											</p>
@@ -504,9 +732,24 @@ const AdminLoansDashboard = () => {
 									loans.map((loan) => {
 										const d = loan.loanDetails || {};
 										const feePaid = d.processingFeePaid === true;
+										const isSelected = selectedIds.has(loan._id);
 
 										return (
-											<tr key={loan._id} className="hover:bg-slate-50">
+											<tr
+												key={loan._id}
+												className={`hover:bg-slate-50 ${
+													isSelected ? "bg-sky-50" : ""
+												}`}>
+												<td className="px-4 py-3">
+													<input
+														type="checkbox"
+														aria-label={`Select loan for ${loan.borrowerDetails?.fullName || "applicant"}`}
+														checked={isSelected}
+														onChange={() => toggleOne(loan._id)}
+														className="h-4 w-4 cursor-pointer rounded border-slate-300 text-[#126aa1] focus:ring-2 focus:ring-[#126aa1]/30"
+													/>
+												</td>
+
 												<td className="px-4 py-3">
 													<div className="font-medium text-slate-900">
 														{loan.borrowerDetails?.fullName || "N/A"}
@@ -695,6 +938,43 @@ const AdminLoansDashboard = () => {
 					)}
 				</div>
 			</div>
+
+			{/* Bulk delete confirmation */}
+			{bulkDeleteIds && (
+				<Modal isOpen onClose={closeBulkDelete} title="Delete loans">
+					<div className="w-full pt-3 font-inter md:w-[440px]">
+						<p className="text-sm text-slate-700">
+							Delete{" "}
+							<strong>
+								{bulkDeleteIds.length} loan
+								{bulkDeleteIds.length === 1 ? "" : "s"}
+							</strong>
+							? This can&apos;t be undone.
+						</p>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<button
+								type="button"
+								onClick={closeBulkDelete}
+								disabled={isBulkDeleting}
+								className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
+								Cancel
+							</button>
+							<button
+								type="button"
+								onClick={handleBulkDelete}
+								disabled={isBulkDeleting}
+								className="inline-flex h-10 items-center gap-2 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red disabled:cursor-not-allowed disabled:opacity-50">
+								{isBulkDeleting && (
+									<IconLoader2 size={16} className="animate-spin" />
+								)}
+								{isBulkDeleting
+									? "Deleting..."
+									: `Delete ${bulkDeleteIds.length}`}
+							</button>
+						</div>
+					</div>
+				</Modal>
+			)}
 		</div>
 	);
 };

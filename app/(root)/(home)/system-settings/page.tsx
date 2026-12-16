@@ -5,7 +5,7 @@ import HeaderBox from "@/components/HeaderBox";
 import {
 	IconAlertCircle,
 	IconClock,
-	IconCurrencyDollar,
+	IconEdit,
 	IconHistory,
 	IconLoader2,
 	IconSettings,
@@ -333,7 +333,7 @@ export default function AdminSettingsPage() {
 					<InfoCard
 						title="Update loan rates"
 						description="Change the interest and processing fee rates for new loans"
-						icon={<IconCurrencyDollar size={18} />}>
+						icon={<IconEdit size={18} />}>
 						<form onSubmit={saveSettings} className="space-y-4">
 							<div>
 								<label

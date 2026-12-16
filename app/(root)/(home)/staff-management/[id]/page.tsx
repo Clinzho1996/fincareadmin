@@ -1,50 +1,58 @@
 "use client";
+
 import HeaderBox from "@/components/HeaderBox";
 import Loader from "@/components/Loader";
 import Modal from "@/components/Modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-
+import {
+	Select,
+	SelectContent,
+	SelectItem,
+	SelectTrigger,
+	SelectValue,
+} from "@/components/ui/select";
 import { IconEdit, IconTrash } from "@tabler/icons-react";
 import axios from "axios";
 import { getSession } from "next-auth/react";
 import Image from "next/image";
 import { useParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
 
-interface Readers {
-	id: string;
-	firstName: string;
-	lastName: string;
-	name: string;
-	email: string;
-	staff: string;
-	staffId: string;
-	role: string;
-	status: string;
-	profile_pic: string;
-}
-interface ApiResponse {
-	data: Readers;
+interface StaffMember {
+	_id: string;
+	id?: string;
+	name?: string;
+	first_name?: string;
+	last_name?: string;
+	email?: string;
+	phone?: string;
+	account_number?: string;
+	bank_name?: string;
+	staff_code?: string;
+	role?: string;
+	permissions?: string[];
+	isActive?: boolean;
+	profile_pic?: string;
+	createdAt?: string;
+	updatedAt?: string;
 }
 
-export type Staff = {
-	id: string;
-	name?: string;
-	date: string;
-	role: string;
-	staff: string;
-	status?: string;
-	email: string;
-	profile_pic?: string;
-};
+interface RoleDefinition {
+	key: string;
+	name: string;
+	permissions: string[];
+	builtIn?: boolean;
+}
 
 function StaffDetails() {
 	const { id } = useParams();
+	const staffId = Array.isArray(id) ? id[0] : id;
+
 	const [isLoading, setIsLoading] = useState<boolean>(false);
-	const [userData, setUserData] = useState<Readers | null>(null);
+	const [userData, setUserData] = useState<StaffMember | null>(null);
+	const [roles, setRoles] = useState<RoleDefinition[]>([]);
 	const [isRestoreModalOpen, setRestoreModalOpen] = useState(false);
 	const [isEditModalOpen, setEditModalOpen] = useState(false);
 	const [editData, setEditData] = useState({
@@ -52,200 +60,229 @@ function StaffDetails() {
 		firstName: "",
 		lastName: "",
 		email: "",
+		phone: "",
+		accountNumber: "",
+		bankName: "",
 		staffId: "",
-		role: "super_admin",
+		role: "admin",
 	});
 
-	const closeRestoreModal = () => {
-		setRestoreModalOpen(false);
+	const authHeaders = async () => {
+		const session = await getSession();
+		const accessToken = (session as { accessToken?: string } | null)
+			?.accessToken;
+		if (!accessToken) {
+			toast.error("Your session has expired. Sign in again.");
+			return null;
+		}
+		return {
+			Accept: "application/json",
+			Authorization: `Bearer ${accessToken}`,
+		};
 	};
 
+	/* ---------- Load staff + roles ---------- */
+
+	const fetchStaff = useCallback(async () => {
+		if (!staffId) return;
+		setIsLoading(true);
+		try {
+			const headers = await authHeaders();
+			if (!headers) return;
+
+			const response = await axios.get(`/api/admin/users/${staffId}`, {
+				headers,
+			});
+			if (response.data?.status === "success") {
+				setUserData(response.data.data);
+			} else {
+				throw new Error(response.data?.error || "Failed to load staff");
+			}
+		} catch (error) {
+			console.error("Error fetching staff:", error);
+			toast.error("Failed to load staff details.");
+		} finally {
+			setIsLoading(false);
+		}
+	}, [staffId]);
+
+	const fetchRoles = useCallback(async () => {
+		try {
+			const headers = await authHeaders();
+			if (!headers) return;
+			const response = await axios.get("/api/admin/roles", { headers });
+			if (response.data?.status === "success") {
+				setRoles(response.data.roles || []);
+			}
+		} catch (error) {
+			console.error("Error fetching roles:", error);
+		}
+	}, []);
+
+	useEffect(() => {
+		fetchStaff();
+		fetchRoles();
+	}, [fetchStaff, fetchRoles]);
+
+	/* ---------- Derived ---------- */
+
+	const displayName = useMemo(() => {
+		if (!userData) return "—";
+		if (userData.name) return userData.name;
+		return (
+			[userData.first_name, userData.last_name].filter(Boolean).join(" ") || "—"
+		);
+	}, [userData]);
+
+	const roleName = (key?: string) => {
+		if (!key) return "—";
+		const match = roles.find((r) => r.key === key);
+		return match ? match.name.replace(/_/g, " ") : key.replace(/_/g, " ");
+	};
+
+	const rolePermissions = useMemo(() => {
+		if (!userData?.role) return [];
+		const match = roles.find((r) => r.key === userData.role);
+		return match?.permissions ?? [];
+	}, [userData, roles]);
+
+	const statusLabel = userData?.isActive ? "active" : "inactive";
+
+	const formatCreated = (value?: string) => {
+		if (!value) return "—";
+		const d = new Date(value);
+		if (Number.isNaN(d.getTime())) return "—";
+		return d.toLocaleDateString("en-GB", {
+			day: "numeric",
+			month: "long",
+			year: "numeric",
+		});
+	};
+
+	/* ---------- Actions ---------- */
+
 	const openEditModal = () => {
+		if (!userData) return;
+		const [first, ...rest] = (userData.name || "").split(" ");
 		setEditData({
-			id: userData?.id ?? "",
-			firstName: userData?.firstName?.split(" ")[0] || "",
-			lastName: userData?.lastName?.split(" ")[1] || "",
-			email: userData?.email ?? "",
-			staffId: userData?.staff ?? "",
-			role: userData?.role ?? "",
+			id: userData._id,
+			firstName: userData.first_name || first || "",
+			lastName: userData.last_name || rest.join(" ") || "",
+			email: userData.email ?? "",
+			phone: userData.phone ?? "",
+			accountNumber: userData.account_number ?? "",
+			bankName: userData.bank_name ?? "",
+			staffId: userData.staff_code ?? "",
+			role: userData.role ?? "admin",
 		});
 		setEditModalOpen(true);
 	};
 
-	const closeEditModal = () => {
-		setEditModalOpen(false);
-	};
+	const closeEditModal = () => setEditModalOpen(false);
 
 	const handleEditStaff = async () => {
 		try {
 			setIsLoading(true);
-			const session = await getSession();
-			const accessToken = session?.accessToken;
+			const headers = await authHeaders();
+			if (!headers) return;
 
-			if (!accessToken) {
-				console.error("No access token found.");
-				return;
-			}
-
-			const response = await axios.post(
-				`https://api.wowdev.com.ng/api/v1/user/${editData.id}`,
+			await axios.put(
+				`/api/admin/users/${editData.id}`,
 				{
+					name: `${editData.firstName} ${editData.lastName}`.trim(),
 					first_name: editData.firstName,
 					last_name: editData.lastName,
 					email: editData.email,
+					phone: editData.phone,
+					account_number: editData.accountNumber,
+					bank_name: editData.bankName,
 					staff_code: editData.staffId,
 					role: editData.role,
 				},
-				{
-					headers: {
-						Accept: "application/json",
-						Authorization: `Bearer ${accessToken}`,
-					},
-				},
+				{ headers },
 			);
 
-			console.log("User Data:", response.data);
-
-			if (response.status === 200) {
-				toast.success("Staff updated successfully.");
-				closeEditModal();
-			}
-		} catch (error) {
-			console.error("Error updating staff:", error);
-			toast.error("Failed to update staff. Please try again.");
-		} finally {
-			setIsLoading(false);
-		}
-	};
-
-	const openRestoreModal = () => {
-		setRestoreModalOpen(true);
-	};
-
-	const fetchReaders = useCallback(async () => {
-		setIsLoading(true);
-		try {
-			const session = await getSession();
-			const accessToken = session?.accessToken;
-			if (!accessToken) {
-				console.error("No access token found.");
-				setIsLoading(false);
-				return;
-			}
-
-			const response = await axios.get<ApiResponse>(
-				`https://api.comicscrolls.com/api/v1/user/${id}`,
-				{
-					headers: {
-						Accept: "application/json",
-						redirect: "follow",
-						Authorization: `Bearer ${accessToken}`,
-					},
-				},
-			);
-
-			console.log("User Data:", response.data);
-
-			setUserData(response?.data?.data);
+			toast.success("Staff updated successfully.");
+			closeEditModal();
+			await fetchStaff();
 		} catch (error: unknown) {
+			console.error("Error updating staff:", error);
 			if (axios.isAxiosError(error)) {
-				console.log(
-					"Error fetching post:",
-					error.response?.data || error.message,
+				toast.error(
+					error.response?.data?.error ||
+						error.message ||
+						"Failed to update staff. Please try again.",
 				);
 			} else {
-				console.log("Unexpected error:", error);
+				toast.error("Failed to update staff. Please try again.");
 			}
 		} finally {
 			setIsLoading(false);
 		}
-	}, [id]);
+	};
 
-	const suspendStaff = async (id: string) => {
+	const openRestoreModal = () => setRestoreModalOpen(true);
+	const closeRestoreModal = () => setRestoreModalOpen(false);
+
+	const toggleActive = async () => {
+		if (!userData) return;
 		try {
-			const session = await getSession();
-			const accessToken = session?.accessToken;
+			setIsLoading(true);
+			const headers = await authHeaders();
+			if (!headers) return;
 
-			if (!accessToken) {
-				console.error("No access token found.");
-				return;
-			}
-
-			const response = await axios.put(
-				`https://api.wowdev.com.ng/api/v1/user/suspend/${id}`,
-				{},
-				{
-					headers: {
-						Accept: "application/json",
-						Authorization: `Bearer ${accessToken}`,
-					},
-				},
+			const action = userData.isActive ? "suspend" : "reactivate";
+			await axios.patch(
+				`/api/admin/users/${userData._id}`,
+				{ action },
+				{ headers },
 			);
-
-			if (response.status === 200) {
-				// Update the staff status in the table
-
-				toast.success("Staff suspended successfully.");
-			}
+			toast.success(
+				action === "suspend"
+					? "Staff suspended successfully."
+					: "Staff reactivated successfully.",
+			);
+			closeRestoreModal();
+			await fetchStaff();
 		} catch (error) {
-			console.error("Error suspending staff:", error);
-			toast.error("Failed to suspend staff. Please try again.");
+			console.error("Error updating staff status:", error);
+			toast.error("Failed to update staff status. Please try again.");
+		} finally {
+			setIsLoading(false);
 		}
 	};
 
-	useEffect(() => {
-		fetchReaders();
-	}, [fetchReaders]);
-
-	if (isLoading) {
+	if (isLoading && !userData) {
 		return <Loader />;
 	}
 
 	return (
 		<div>
 			<HeaderBox title="Staff Details" />
+
+			{/* Edit Staff modal */}
 			{isEditModalOpen && (
 				<Modal
 					isOpen={isEditModalOpen}
 					onClose={closeEditModal}
 					title="Edit Staff">
-					<div className="bg-white p-0 rounded-lg transition-transform ease-in-out">
+					<div className="bg-white p-0 budget rounded-lg transition-transform ease-in-out">
 						<div className="mt-3 border-t-[1px] border-[#E2E4E9] pt-2">
-							<p className="text-xs text-primary-6">Role</p>
-
-							<RadioGroup
-								defaultValue={editData.role}
-								onValueChange={(value) =>
-									setEditData({ ...editData, role: value })
-								}>
-								<div className="flex flex-row justify-between items-center gap-5">
-									<div className="flex flex-row justify-start items-center gap-2 shadow-md p-2 rounded-lg">
-										<RadioGroupItem value="admin" id="admin" />
-										<p className="text-sm text-primary-6 whitespace-nowrap">
-											Admin
-										</p>
-									</div>
-									<div className="flex flex-row justify-start items-center gap-2 shadow-md p-2 rounded-lg">
-										<RadioGroupItem value="super_admin" id="super_admin" />
-										<p className="text-sm text-primary-6 whitespace-nowrap">
-											Super Admin
-										</p>
-									</div>
-									<div className="flex flex-row justify-start items-center gap-2 shadow-md p-2 rounded-lg">
-										<RadioGroupItem value="field_officer" id="field_officer" />
-										<p className="text-sm text-primary-6 whitespace-nowrap">
-											Field
-										</p>
-									</div>
-								</div>
-							</RadioGroup>
-
-							<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
 							<div className="flex flex-col gap-2">
-								<p className="text-xs text-primary-6">Full Name</p>
+								<p className="text-xs text-primary-6">First Name</p>
 								<Input
 									type="text"
-									placeholder="Enter Full Name"
+									placeholder="Enter First Name"
+									className="focus:border-none mt-2"
+									value={editData.firstName}
+									onChange={(e) =>
+										setEditData({ ...editData, firstName: e.target.value })
+									}
+								/>
+								<p className="text-xs text-primary-6 mt-2">Last Name</p>
+								<Input
+									type="text"
+									placeholder="Enter Last Name"
 									className="focus:border-none mt-2"
 									value={editData.lastName}
 									onChange={(e) =>
@@ -267,9 +304,9 @@ function StaffDetails() {
 									type="text"
 									placeholder="Enter Phone Number"
 									className="focus:border-none mt-2"
-									value={editData.lastName}
+									value={editData.phone}
 									onChange={(e) =>
-										setEditData({ ...editData, lastName: e.target.value })
+										setEditData({ ...editData, phone: e.target.value })
 									}
 								/>
 								<p className="text-xs text-primary-6 mt-2">Account number</p>
@@ -277,9 +314,12 @@ function StaffDetails() {
 									type="text"
 									placeholder="Enter Account Number"
 									className="focus:border-none mt-2"
-									value={editData.lastName}
+									value={editData.accountNumber}
 									onChange={(e) =>
-										setEditData({ ...editData, lastName: e.target.value })
+										setEditData({
+											...editData,
+											accountNumber: e.target.value,
+										})
 									}
 								/>
 								<p className="text-xs text-primary-6 mt-2">Bank</p>
@@ -287,11 +327,29 @@ function StaffDetails() {
 									type="text"
 									placeholder="Enter Bank"
 									className="focus:border-none mt-2"
-									value={editData.lastName}
+									value={editData.bankName}
 									onChange={(e) =>
-										setEditData({ ...editData, lastName: e.target.value })
+										setEditData({ ...editData, bankName: e.target.value })
 									}
 								/>
+
+								<p className="text-xs text-primary-6 mt-2">Role</p>
+								<Select
+									value={editData.role}
+									onValueChange={(value) =>
+										setEditData({ ...editData, role: value })
+									}>
+									<SelectTrigger className="mt-2 h-10 w-full">
+										<SelectValue placeholder="Select role" />
+									</SelectTrigger>
+									<SelectContent className="bg-white">
+										{roles.map((r) => (
+											<SelectItem key={r.key} value={r.key}>
+												{r.name.replace(/_/g, " ")}
+											</SelectItem>
+										))}
+									</SelectContent>
+								</Select>
 							</div>
 							<hr className="mt-4 mb-4 text-[#9F9E9E40]" color="#9F9E9E40" />
 							<div className="flex flex-row justify-end items-center gap-3 font-inter">
@@ -312,13 +370,19 @@ function StaffDetails() {
 				</Modal>
 			)}
 
+			{/* Suspend / reactivate confirmation */}
 			{isRestoreModalOpen && (
 				<Modal onClose={closeRestoreModal} isOpen={isRestoreModalOpen}>
 					<p className="mt-4">
-						Are you sure you want to suspend this user&apos;s {userData?.name}
+						Are you sure you want to{" "}
+						{userData?.isActive ? "suspend" : "reactivate"} {displayName}&apos;s
 						account?
 					</p>
-					<p className="text-sm text-primary-6">This can&apos;t be undone</p>
+					<p className="text-sm text-primary-6">
+						{userData?.isActive
+							? "They won't be able to sign in until reactivated."
+							: "They'll regain access to the admin panel."}
+					</p>
 					<div className="flex flex-row justify-end items-center gap-3 font-inter mt-4">
 						<Button
 							className="border-[#E8E8E8] border-[1px] text-primary-6 text-xs"
@@ -327,43 +391,43 @@ function StaffDetails() {
 						</Button>
 						<Button
 							className="bg-[#F04F4A] text-white font-inter text-xs modal-delete"
-							onClick={async () => {
-								if (userData?.id) {
-									await suspendStaff(userData.id);
-								} else {
-									toast.error("Staff ID not found.");
-								}
-								closeRestoreModal();
-							}}>
+							onClick={toggleActive}
+							disabled={isLoading}>
 							Yes, Confirm
 						</Button>
 					</div>
 				</Modal>
 			)}
+
 			<div className="w-full mx-auto p-6 bg-white rounded-lg shadow-sm">
 				{/* Header Section */}
 				<div className="mb-8">
-					<p className="text-gray-500 text-sm mb-4">Created 10th May, 2023</p>
+					<p className="text-gray-500 text-sm mb-4">
+						Created {formatCreated(userData?.createdAt)}
+					</p>
 
-					<div className="flex justify-between items-start">
-						<div className="flex flex-row justify-start items-center gap-2">
+					<div className="flex flex-wrap justify-between items-start gap-4">
+						<div className="flex flex-row justify-start items-center gap-3">
 							<Image
-								src={
-									userData?.profile_pic
-										? userData.profile_pic
-										: "/images/use.png"
-								}
-								alt="avatar"
+								src={userData?.profile_pic || "/images/use.png"}
+								alt={displayName}
 								width={80}
 								height={80}
-								className="w-15 h-15 rounded-full"
+								className="w-[80px] h-[80px] rounded-full object-cover"
 							/>
 							<div>
-								<h1 className="text-2xl font-semibold">Confidence Clinton</h1>
+								<h1 className="text-2xl font-semibold">{displayName}</h1>
 								<div className="flex items-center gap-4 mt-2">
-									<span className="text-gray-600">FIN28373</span>
-									<span className="px-3 py-1 bg-yellow-100 text-yellow-800 text-xs rounded-full">
-										on leave
+									<span className="text-gray-600">
+										{userData?.email || "—"}
+									</span>
+									<span
+										className={`px-3 py-1 text-xs rounded-full ${
+											statusLabel === "active"
+												? "bg-emerald-100 text-emerald-800"
+												: "bg-red-100 text-red-800"
+										}`}>
+										{statusLabel}
 									</span>
 								</div>
 							</div>
@@ -372,13 +436,17 @@ function StaffDetails() {
 						<div className="flex gap-3">
 							<button
 								className="px-4 py-2 border border-gray-300 rounded-md text-sm hover:bg-gray-50 flex flex-row justify-between items-center gap-3"
-								onClick={() => openEditModal()}>
+								onClick={openEditModal}>
 								<IconEdit /> Edit
 							</button>
 							<button
-								className="px-4 py-2 border border-red-300 text-red-600 rounded-md text-sm hover:bg-red-50 flex flex-row justify-between items-center gap-3"
-								onClick={() => openRestoreModal()}>
-								<IconTrash /> Deactivate
+								className={`px-4 py-2 border rounded-md text-sm flex flex-row justify-between items-center gap-3 ${
+									userData?.isActive
+										? "border-red-300 text-red-600 hover:bg-red-50"
+										: "border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+								}`}
+								onClick={openRestoreModal}>
+								<IconTrash /> {userData?.isActive ? "Deactivate" : "Reactivate"}
 							</button>
 						</div>
 					</div>
@@ -396,13 +464,13 @@ function StaffDetails() {
 								<h3 className="text-sm font-medium text-gray-500 mb-1">
 									Email
 								</h3>
-								<p className="text-gray-800">devclinton@gmail.com</p>
+								<p className="text-gray-800">{userData?.email || "—"}</p>
 							</div>
 							<div>
 								<h3 className="text-sm font-medium text-gray-500 mb-1">
 									Phone number
 								</h3>
-								<p className="text-gray-800">+234 70 302 4563</p>
+								<p className="text-gray-800">{userData?.phone || "—"}</p>
 							</div>
 						</div>
 					</div>
@@ -415,20 +483,44 @@ function StaffDetails() {
 						<div className="grid grid-cols-1 md:grid-cols-2 gap-6">
 							<div>
 								<h3 className="text-sm font-medium text-gray-500 mb-1">Role</h3>
-								<p className="text-gray-800">Admin</p>
+								<p className="text-gray-800 capitalize">
+									{roleName(userData?.role)}
+								</p>
 							</div>
 							<div>
-								<div>
-									<h3 className="text-sm font-medium text-gray-500 mb-1">
-										Destination account
-									</h3>
-									<p className="text-gray-800">098856783, GTBank</p>
-								</div>
+								<h3 className="text-sm font-medium text-gray-500 mb-1">
+									Destination account
+								</h3>
+								<p className="text-gray-800">
+									{[userData?.account_number, userData?.bank_name]
+										.filter(Boolean)
+										.join(", ") || "—"}
+								</p>
 							</div>
 						</div>
-					</div>
 
-					{/* Account Details */}
+						{/* Permissions */}
+						<div className="mt-6">
+							<h3 className="text-sm font-medium text-gray-500 mb-2">
+								Permissions
+							</h3>
+							{rolePermissions.length === 0 ? (
+								<p className="text-sm text-gray-500">
+									No permissions assigned to this role.
+								</p>
+							) : (
+								<div className="flex flex-wrap gap-2">
+									{rolePermissions.map((perm) => (
+										<span
+											key={perm}
+											className="rounded-md bg-slate-100 px-2.5 py-1 text-xs text-slate-700">
+											{perm}
+										</span>
+									))}
+								</div>
+							)}
+						</div>
+					</div>
 				</div>
 			</div>
 		</div>

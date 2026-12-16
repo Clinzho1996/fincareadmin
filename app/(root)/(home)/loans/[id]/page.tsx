@@ -14,7 +14,6 @@ import {
 	IconX,
 } from "@tabler/icons-react";
 import { useSession } from "next-auth/react";
-import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -84,6 +83,7 @@ interface LoanSettings {
 type Decision = "approve" | "reject";
 type Dialog = { decision: Decision; record: Repayment };
 type RepaymentTab = "pending" | "all";
+type ProofModal = { url: string; amount: number; submittedAt: string };
 
 /* ---------- Formatting ---------- */
 
@@ -341,6 +341,7 @@ export default function LoanDetailsPage() {
 
 	const [settings, setSettings] = useState<LoanSettings | null>(null);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
+	const [proofModal, setProofModal] = useState<ProofModal | null>(null);
 	const [reason, setReason] = useState("");
 	const [isSubmitting, setIsSubmitting] = useState(false);
 	const submitLock = useRef(false);
@@ -812,21 +813,18 @@ export default function LoanDetailsPage() {
 											</div>
 
 											{repayment.proofImage && (
-												<div className="mt-3">
-													<p className="mb-2 text-xs font-medium text-slate-600">
-														Proof of payment
-													</p>
-													<Image
-														src={repayment.proofImage}
-														alt="Payment proof"
-														width={100}
-														height={100}
-														className="h-[100px] w-[100px] cursor-pointer rounded-lg border border-slate-200"
-														onClick={() =>
-															window.open(repayment.proofImage, "_blank")
-														}
-													/>
-												</div>
+												<button
+													type="button"
+													onClick={() =>
+														setProofModal({
+															url: repayment.proofImage!,
+															amount: repayment.amount,
+															submittedAt: repayment.submittedAt,
+														})
+													}
+													className={`${secondaryButton} mt-3`}>
+													View proof of payment
+												</button>
 											)}
 
 											{isPending && (
@@ -1128,6 +1126,46 @@ export default function LoanDetailsPage() {
 							</button>
 						</div>
 					</form>
+				</Modal>
+			)}
+
+			{/* Proof of payment modal — image loads only when opened */}
+			{proofModal && (
+				<Modal
+					isOpen
+					onClose={() => setProofModal(null)}
+					title="Proof of payment">
+					<div className="max-h-[75vh] w-full overflow-y-auto px-1 pt-2 font-inter md:w-[560px]">
+						<DetailList
+							items={[
+								["Amount", formatCurrency(proofModal.amount)],
+								["Submitted", formatDateTime(proofModal.submittedAt)],
+							]}
+						/>
+						<div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+							<img
+								src={proofModal.url}
+								alt="Proof of payment"
+								loading="lazy"
+								className="mx-auto max-h-[60vh] w-auto object-contain"
+							/>
+						</div>
+						<div className="mt-4 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<a
+								href={proofModal.url}
+								target="_blank"
+								rel="noopener noreferrer"
+								className={secondaryButton}>
+								Open in new tab
+							</a>
+							<button
+								type="button"
+								onClick={() => setProofModal(null)}
+								className={secondaryButton}>
+								Close
+							</button>
+						</div>
+					</div>
 				</Modal>
 			)}
 		</>

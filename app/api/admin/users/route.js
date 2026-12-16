@@ -1,4 +1,6 @@
+// app/api/admin/users/route.js
 import { connectToDatabase } from "@/lib/mongodb";
+import { DEFAULT_ROLE_PERMISSIONS } from "@/lib/permissions";
 import bcrypt from "bcryptjs";
 import { getToken } from "next-auth/jwt";
 import { NextResponse } from "next/server";
@@ -20,16 +22,14 @@ async function sendWelcomeEmail(email, password) {
 		const transporter = nodemailer.createTransport({
 			service: "gmail",
 			auth: {
-				user: process.env.EMAIL_USER, // Your Gmail address
-				pass: process.env.EMAIL_PASSWORD, // Your App Password (not regular password)
+				user: process.env.EMAIL_USER,
+				pass: process.env.EMAIL_PASSWORD,
 			},
 		});
 
-		// Verify connection configuration
 		await transporter.verify();
 		console.log("Server is ready to take our messages");
 
-		// Send mail
 		const info = await transporter.sendMail({
 			from: `"Fincare CMS" <noreply@fincare.com>`,
 			to: email,
@@ -60,6 +60,16 @@ async function sendWelcomeEmail(email, password) {
 	}
 }
 
+// Checks a role key against built-in roles and custom roles in the DB
+async function roleExists(db, role) {
+	if (!role) return false;
+	if (Object.prototype.hasOwnProperty.call(DEFAULT_ROLE_PERMISSIONS, role)) {
+		return true;
+	}
+	const custom = await db.collection("roles").findOne({ key: role });
+	return Boolean(custom);
+}
+
 export async function POST(request) {
 	try {
 		const token = await getToken({ req: request });
@@ -67,28 +77,42 @@ export async function POST(request) {
 		if (!token || (token.role !== "super_admin" && token.role !== "admin")) {
 			return NextResponse.json(
 				{ error: "Unauthorized. Super admin access required." },
-				{ status: 403 }
+				{ status: 403 },
 			);
 		}
 
-		const { first_name, last_name, email, role, permissions } =
-			await request.json();
+		// Destructure BEFORE using the values
+		const {
+			first_name,
+			last_name,
+			email,
+			role,
+			permissions,
+			phone = "",
+			account_number = "",
+			bank_name = "",
+		} = await request.json();
 
 		if (!first_name || !last_name || !email || !role) {
 			return NextResponse.json(
 				{ error: "First name, last name, email, and role are required" },
-				{ status: 400 }
+				{ status: 400 },
 			);
 		}
 
 		const { db } = await connectToDatabase();
+
+		// Validate role
+		if (!(await roleExists(db, role))) {
+			return NextResponse.json({ error: "Unknown role" }, { status: 400 });
+		}
 
 		// Check for existing user
 		const existingAdmin = await db.collection("admin_users").findOne({ email });
 		if (existingAdmin) {
 			return NextResponse.json(
 				{ error: "Admin with this email already exists" },
-				{ status: 409 }
+				{ status: 409 },
 			);
 		}
 
@@ -98,7 +122,12 @@ export async function POST(request) {
 
 		const newAdmin = {
 			name: `${first_name} ${last_name}`,
+			first_name,
+			last_name,
 			email,
+			phone,
+			account_number,
+			bank_name,
 			password: hashedPassword,
 			role: role || "admin",
 			permissions: permissions || [],
@@ -133,13 +162,13 @@ export async function POST(request) {
 					...(!emailSent && { plainPassword }),
 				},
 			},
-			{ status: 201 }
+			{ status: 201 },
 		);
 	} catch (error) {
 		console.error("Create admin error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }
@@ -151,7 +180,7 @@ export async function GET(request) {
 		if (!token || token.role !== "super_admin") {
 			return NextResponse.json(
 				{ error: "Unauthorized. Super admin access required." },
-				{ status: 403 }
+				{ status: 403 },
 			);
 		}
 
@@ -159,7 +188,7 @@ export async function GET(request) {
 		const admins = await db
 			.collection("admin_users")
 			.find({})
-			.project({ password: 0 }) // ❌ exclude password
+			.project({ password: 0 }) // exclude password
 			.toArray();
 
 		return NextResponse.json({
@@ -170,7 +199,7 @@ export async function GET(request) {
 		console.error("Fetch admins error:", error);
 		return NextResponse.json(
 			{ error: "Internal server error" },
-			{ status: 500 }
+			{ status: 500 },
 		);
 	}
 }

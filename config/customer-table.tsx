@@ -37,9 +37,11 @@ import {
 	IconArrowDown,
 	IconArrowsSort,
 	IconArrowUp,
+	IconDownload,
 	IconLoader2,
 	IconPlus,
 	IconSearch,
+	IconTrash,
 	IconX,
 } from "@tabler/icons-react";
 import axios from "axios";
@@ -55,7 +57,7 @@ const CUSTOMERS_API = "/api/admin/customers";
 interface DataTableProps<TData, TValue> {
 	columns: ColumnDef<TData, TValue>[];
 	data: TData[];
-	// Reloads the list after a customer is added
+	// Reloads the list after a customer is added or deleted
 	onStaffAdded: () => void | Promise<void>;
 }
 
@@ -67,6 +69,26 @@ interface SearchableCustomer {
 	otherName?: string;
 	email?: string;
 	phone?: string;
+	createdAt?: string;
+}
+
+// Fields we need for the CSV export
+interface ExportableCustomer {
+	_id?: string;
+	firstName?: string;
+	lastName?: string;
+	otherName?: string;
+	email?: string;
+	phone?: string;
+	address?: string;
+	gender?: string;
+	savingsBalance?: number;
+	totalInvestment?: number;
+	totalLoans?: number;
+	totalAuctions?: number;
+	membershipLevel?: string;
+	membershipStatus?: string;
+	kycCompleted?: boolean;
 	createdAt?: string;
 }
 
@@ -162,6 +184,60 @@ function getErrorMessage(error: unknown) {
 	return "Couldn't add the customer. Try again.";
 }
 
+/* ---------- CSV export ---------- */
+
+const csvEscape = (value: unknown): string => {
+	const text = value === undefined || value === null ? "" : String(value);
+	// Quote if it contains a comma, quote, newline, or leading/trailing space
+	if (/[",\n\r]|^\s|\s$/.test(text)) {
+		return `"${text.replace(/"/g, '""')}"`;
+	}
+	return text;
+};
+
+const getFullName = (c: Partial<ExportableCustomer>) =>
+	[c.firstName, c.lastName, c.otherName].filter(Boolean).join(" ");
+
+const CSV_COLUMNS: {
+	header: string;
+	value: (c: ExportableCustomer) => unknown;
+}[] = [
+	{ header: "ID", value: (c) => c._id },
+	{ header: "Full name", value: (c) => getFullName(c) },
+	{ header: "Email", value: (c) => c.email },
+	{ header: "Phone", value: (c) => c.phone },
+	{ header: "Address", value: (c) => c.address },
+	{ header: "Gender", value: (c) => c.gender },
+	{ header: "Savings balance", value: (c) => c.savingsBalance ?? 0 },
+	{ header: "Total investment", value: (c) => c.totalInvestment ?? 0 },
+	{ header: "Total loans", value: (c) => c.totalLoans ?? 0 },
+	{ header: "Total auctions", value: (c) => c.totalAuctions ?? 0 },
+	{ header: "Membership level", value: (c) => c.membershipLevel },
+	{ header: "Membership status", value: (c) => c.membershipStatus },
+	{ header: "KYC completed", value: (c) => (c.kycCompleted ? "Yes" : "No") },
+	{ header: "Created at", value: (c) => c.createdAt },
+];
+
+function downloadCustomersCsv(customers: ExportableCustomer[]) {
+	const header = CSV_COLUMNS.map((col) => csvEscape(col.header)).join(",");
+	const rows = customers.map((customer) =>
+		CSV_COLUMNS.map((col) => csvEscape(col.value(customer))).join(","),
+	);
+	// CRLF + UTF-8 BOM so Excel opens it correctly
+	const csv = "\uFEFF" + [header, ...rows].join("\r\n");
+
+	const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement("a");
+	const stamp = new Date().toISOString().slice(0, 10);
+	link.href = url;
+	link.download = `customers-${stamp}.csv`;
+	document.body.appendChild(link);
+	link.click();
+	link.remove();
+	URL.revokeObjectURL(url);
+}
+
 export function CustomerDataTable<TData, TValue>({
 	columns,
 	data,
@@ -182,6 +258,10 @@ export function CustomerDataTable<TData, TValue>({
 	const [isModalOpen, setModalOpen] = useState(false);
 	const [form, setForm] = useState(EMPTY_FORM);
 	const [isAdding, setIsAdding] = useState(false);
+
+	// Bulk actions
+	const [isBulkDeleting, setIsBulkDeleting] = useState(false);
+	const [bulkDeleteIds, setBulkDeleteIds] = useState<string[] | null>(null);
 
 	// Derived from the data prop, so a refresh keeps the date filter applied
 	const filteredData = useMemo(
@@ -217,7 +297,8 @@ export function CustomerDataTable<TData, TValue>({
 	const pageCount = Math.max(table.getPageCount(), 1);
 	const { pageIndex, pageSize } = pagination;
 	const hasFilters = Boolean(globalFilter || dateRange);
-	const selectedCount = table.getFilteredSelectedRowModel().rows.length;
+	const selectedRows = table.getFilteredSelectedRowModel().rows;
+	const selectedCount = selectedRows.length;
 
 	// Step back if the last row on the last page is removed
 	useEffect(() => {
@@ -234,6 +315,76 @@ export function CustomerDataTable<TData, TValue>({
 
 	const closeModal = () => {
 		if (!isAdding) setModalOpen(false);
+	};
+
+	/* ---------- Bulk actions ---------- */
+
+	const handleExportSelected = () => {
+		const customers = selectedRows.map(
+			(row) => row.original as ExportableCustomer,
+		);
+		if (customers.length === 0) {
+			toast.error("Select at least one customer to export.");
+			return;
+		}
+		downloadCustomersCsv(customers);
+		toast.success(
+			`Exported ${customers.length} customer${customers.length === 1 ? "" : "s"}.`,
+		);
+	};
+
+	const openBulkDelete = () => {
+		const ids = selectedRows
+			.map((row) => (row.original as SearchableCustomer)._id)
+			.filter((id): id is string => Boolean(id));
+		if (ids.length === 0) {
+			toast.error("Select at least one customer to delete.");
+			return;
+		}
+		setBulkDeleteIds(ids);
+	};
+
+	const closeBulkDelete = () => {
+		if (!isBulkDeleting) setBulkDeleteIds(null);
+	};
+
+	const handleBulkDelete = async () => {
+		if (!bulkDeleteIds || bulkDeleteIds.length === 0 || isBulkDeleting) return;
+		if (!accessToken) {
+			toast.error("Your session has expired. Sign in again.");
+			return;
+		}
+
+		setIsBulkDeleting(true);
+		const results = await Promise.allSettled(
+			bulkDeleteIds.map((id) =>
+				axios.delete(`/api/admin/customers/${id}`, {
+					headers: { Authorization: `Bearer ${accessToken}` },
+				}),
+			),
+		);
+
+		const failedIds = bulkDeleteIds.filter(
+			(_, i) => results[i].status === "rejected",
+		);
+		const deletedCount = bulkDeleteIds.length - failedIds.length;
+
+		if (deletedCount > 0) {
+			toast.success(
+				`Deleted ${deletedCount} customer${deletedCount === 1 ? "" : "s"}.`,
+			);
+		}
+		if (failedIds.length > 0) {
+			toast.error(
+				`Couldn't delete ${failedIds.length} customer${failedIds.length === 1 ? "" : "s"}.`,
+			);
+		}
+
+		// Clear selection and refresh the list
+		setRowSelection({});
+		setIsBulkDeleting(false);
+		setBulkDeleteIds(null);
+		await onStaffAdded();
 	};
 
 	const handleAddCustomer = async (event: FormEvent) => {
@@ -388,7 +539,7 @@ export function CustomerDataTable<TData, TValue>({
 							setGlobalFilter(e.target.value);
 							goToFirstPage();
 						}}
-						className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
+						className="h-full min-w-0 flex-1 budget border-0 bg-transparent p-0 text-sm text-slate-900 shadow-none outline-none ring-0 placeholder:text-slate-400 focus:ring-0"
 					/>
 					{globalFilter && (
 						<button
@@ -419,6 +570,26 @@ export function CustomerDataTable<TData, TValue>({
 							Clear filters
 						</button>
 					)}
+
+					{selectedCount > 0 && (
+						<>
+							<Button
+								type="button"
+								onClick={handleExportSelected}
+								className="inline-flex h-11 flex-row items-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+								<IconDownload size={18} />
+								Export ({selectedCount})
+							</Button>
+							<Button
+								type="button"
+								onClick={openBulkDelete}
+								className="inline-flex h-11 flex-row items-center gap-2 whitespace-nowrap rounded-xl border border-red-200 bg-white px-4 text-sm font-semibold text-red-700 hover:bg-red">
+								<IconTrash size={18} />
+								Delete ({selectedCount})
+							</Button>
+						</>
+					)}
+
 					<Button
 						type="button"
 						onClick={() => setModalOpen(true)}
@@ -618,6 +789,43 @@ export function CustomerDataTable<TData, TValue>({
 					</nav>
 				)}
 			</div>
+
+			{/* Bulk delete confirmation */}
+			{bulkDeleteIds && (
+				<Modal isOpen onClose={closeBulkDelete} title="Delete customers">
+					<div className="w-full pt-3 font-inter md:w-[440px]">
+						<p className="text-sm text-slate-700">
+							Delete{" "}
+							<strong>
+								{bulkDeleteIds.length} customer
+								{bulkDeleteIds.length === 1 ? "" : "s"}
+							</strong>
+							? This can&apos;t be undone.
+						</p>
+						<div className="mt-5 flex justify-end gap-3 border-t border-slate-200 pt-4">
+							<Button
+								type="button"
+								onClick={closeBulkDelete}
+								disabled={isBulkDeleting}
+								className="h-10 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50">
+								Cancel
+							</Button>
+							<Button
+								type="button"
+								onClick={handleBulkDelete}
+								disabled={isBulkDeleting}
+								className="h-10 rounded-lg bg-red px-4 text-sm font-semibold text-white hover:bg-red">
+								{isBulkDeleting && (
+									<IconLoader2 size={16} className="mr-2 animate-spin" />
+								)}
+								{isBulkDeleting
+									? "Deleting..."
+									: `Delete ${bulkDeleteIds.length}`}
+							</Button>
+						</div>
+					</div>
+				</Modal>
+			)}
 		</div>
 	);
 }

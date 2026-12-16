@@ -58,7 +58,7 @@ export function StaffDataTable<TData, TValue>({
 }: DataTableProps<TData, TValue>) {
 	const [sorting, setSorting] = React.useState<SortingState>([]);
 	const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>(
-		[]
+		[],
 	);
 	const [columnVisibility, setColumnVisibility] =
 		React.useState<VisibilityState>({});
@@ -184,12 +184,12 @@ export function StaffDataTable<TData, TValue>({
 				setGeneratedPassword(data.data.plainPassword);
 				setShowPasswordModal(true);
 				toast.warning(
-					"Staff added but email failed. Please provide the password manually."
+					"Staff added but email failed. Please provide the password manually.",
 				);
 			} else {
 				// Email succeeded
 				toast.success(
-					"Staff member added successfully! Password sent via email."
+					"Staff member added successfully! Password sent via email.",
 				);
 				closeModal();
 			}
@@ -339,12 +339,12 @@ export function StaffDataTable<TData, TValue>({
 			</Modal>
 
 			<div className="p-3 flex flex-row justify-between border-b-[1px] border-[#E2E4E9] bg-white items-center gap-20 max-w-full rounded-lg">
-				<div className="p-3 flex flex-row justify-start items-center gap-3 w-full">
+				<div className="p-3 flex flex-row justify-start items-center gap-3 ">
 					<Input
 						placeholder="Search Staff..."
 						value={globalFilter}
 						onChange={(e) => setGlobalFilter(e.target.value)}
-						className="focus:border-none bg-[#F9FAFB] w-full"
+						className="focus:border-none bg-[#F9FAFB] w-full budget"
 					/>
 
 					<div className="w-[250px]">
@@ -371,8 +371,8 @@ export function StaffDataTable<TData, TValue>({
 											? null
 											: flexRender(
 													header.column.columnDef.header,
-													header.getContext()
-											  )}
+													header.getContext(),
+												)}
 									</TableHead>
 								);
 							})}
